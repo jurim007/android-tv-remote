@@ -41,7 +41,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -90,7 +89,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
@@ -106,12 +104,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import com.jurim007.androidtvremote.BuildConfig
-import com.jurim007.androidtvremote.R
 import com.jurim007.androidtvremote.domain.MAX_TV_SHORTCUTS
 import com.jurim007.androidtvremote.domain.RemoteOption
 import com.jurim007.androidtvremote.domain.TvAppShortcut
 import com.jurim007.androidtvremote.domain.TvAppCatalog
 import com.jurim007.androidtvremote.domain.TvInstalledApp
+import com.jurim007.androidtvremote.domain.TvCapability
 import com.jurim007.androidtvremote.domain.TvPlatform
 import com.jurim007.androidtvremote.domain.TvConnectionPhase
 import com.jurim007.androidtvremote.domain.TvConnectionState
@@ -133,9 +131,6 @@ fun RemoteSettingsDialog(
     shortcuts: List<TvAppShortcut>,
     options: Set<RemoteOption>,
     onOptionChange: (RemoteOption, Boolean) -> Unit,
-    checkingForUpdates: Boolean,
-    updateCheckStatus: String?,
-    onCheckForUpdates: () -> Unit,
     tclInputsEnabled: Boolean,
     onTclInputsChange: (String, Boolean) -> Unit,
     onRestoreDefaults: () -> Unit,
@@ -143,6 +138,7 @@ fun RemoteSettingsDialog(
     onShortcutsChange: (List<TvAppShortcut>) -> Unit,
     connectionState: TvConnectionState,
     platform: TvPlatform,
+    capabilities: Set<TvCapability>,
     defaultShortcuts: List<TvAppShortcut>,
     installedApps: List<TvInstalledApp>?,
     onDismiss: () -> Unit,
@@ -323,19 +319,20 @@ fun RemoteSettingsDialog(
                                 enabled = RemoteOption.NAVIGATION_SELECTOR in options,
                             ) { onOptionChange(RemoteOption.NAVIGATION_SELECTOR, it) }
                             CONTROL_OPTIONS
-                                .filterNot { (option, _) ->
-                                    platform == TvPlatform.WEBOS && option == RemoteOption.MICROPHONE
-                                }
+                                // Settings for controls the TV can't do are hidden with the controls.
+                                .filter { (option, _) -> OPTION_CAPABILITIES[option]?.let { it in capabilities } ?: true }
                                 .forEach { (option, label) ->
                                     SettingsToggle(label, enabled = option in options) { onOptionChange(option, it) }
                                 }
                         }
                         SettingsPage.BEHAVIOR -> {
-                            SettingsToggle(
-                                title = "Phone volume buttons",
-                                detail = "Adjust TV volume with the phone’s volume keys when connected.",
-                                enabled = RemoteOption.PHONE_VOLUME in options,
-                            ) { onOptionChange(RemoteOption.PHONE_VOLUME, it) }
+                            if (TvCapability.VOLUME in capabilities) {
+                                SettingsToggle(
+                                    title = "Phone volume buttons",
+                                    detail = "Adjust TV volume with the phone’s volume keys when connected.",
+                                    enabled = RemoteOption.PHONE_VOLUME in options,
+                                ) { onOptionChange(RemoteOption.PHONE_VOLUME, it) }
+                            }
                             SettingsToggle(
                                 title = "Vibrate on button press",
                                 enabled = RemoteOption.VIBRATION in options,
@@ -345,35 +342,6 @@ fun RemoteSettingsDialog(
                             AboutRow("Version") {
                                 Text(BuildConfig.VERSION_NAME, color = RemoteText)
                             }
-                            if (BuildConfig.GITHUB_AUTHOR.isNotEmpty()) {
-                                AboutRow("Author") { GitHubAuthorBadge(BuildConfig.GITHUB_AUTHOR) }
-                            }
-                        }
-                        SettingsPage.UPDATES -> {
-                            SettingsToggle(
-                                title = "Automatic Updates",
-                                detail = "Check GitHub when TVControl opens and allow automatic downloads and installation.",
-                                enabled = RemoteOption.AUTOMATIC_UPDATE_CHECKS in options,
-                            ) { onOptionChange(RemoteOption.AUTOMATIC_UPDATE_CHECKS, it) }
-                            SettingsToggle(
-                                title = "Automatic Downloads",
-                                detail = "Download updates on unmetered connections.",
-                                enabled = RemoteOption.AUTOMATIC_UPDATE_DOWNLOADS in options,
-                            ) { onOptionChange(RemoteOption.AUTOMATIC_UPDATE_DOWNLOADS, it) }
-                            SettingsToggle(
-                                title = "Automatic Installation",
-                                detail = "Install automatically downloaded updates. Android may still ask for confirmation.",
-                                enabled = RemoteOption.AUTOMATIC_UPDATE_INSTALLS in options,
-                            ) { onOptionChange(RemoteOption.AUTOMATIC_UPDATE_INSTALLS, it) }
-                            SettingsLink(
-                                title = "Check for updates",
-                                detail = when {
-                                    checkingForUpdates -> "Checking GitHub…"
-                                    updateCheckStatus != null -> updateCheckStatus
-                                    else -> "Look for a new release now."
-                                },
-                                onClick = onCheckForUpdates,
-                            )
                         }
                     }
                 }
@@ -427,6 +395,15 @@ fun RemoteSettingsDialog(
 
 private enum class RestoreTarget { REMOTE, SHORTCUTS }
 
+/** The TV capability each layout setting depends on. */
+private val OPTION_CAPABILITIES = mapOf(
+    RemoteOption.VOLUME to TvCapability.VOLUME,
+    RemoteOption.CHANNEL to TvCapability.CHANNELS,
+    RemoteOption.MUTE to TvCapability.MUTE,
+    RemoteOption.SOURCE to TvCapability.SOURCE,
+    RemoteOption.MICROPHONE to TvCapability.MICROPHONE,
+)
+
 private val CONTROL_OPTIONS = listOf(
     RemoteOption.TV_TYPE_BADGE to "Show TV type badge",
     RemoteOption.VOLUME to "Show volume buttons",
@@ -444,7 +421,6 @@ private fun SettingsOverview(shortcutCount: Int, connectionDescription: String, 
         SettingsPage.SHORTCUTS to "$shortcutCount of $MAX_TV_SHORTCUTS shortcuts",
         SettingsPage.BEHAVIOR to "Phone volume keys and vibration",
         SettingsPage.DEVICES to connectionDescription,
-        SettingsPage.UPDATES to "Automatic updates and manual checks",
         SettingsPage.ABOUT to "Version ${BuildConfig.VERSION_NAME}",
     )
     SettingsPage.entries.chunked(3).forEachIndexed { group, pages ->
@@ -482,7 +458,6 @@ private enum class SettingsPage(val title: String, val icon: ImageVector) {
     SHORTCUTS("TV app shortcuts", Icons.Filled.Apps),
     BEHAVIOR("Button behavior", Icons.Filled.Tune),
     DEVICES("Devices", Icons.Filled.Tv),
-    UPDATES("Updates", Icons.Filled.SystemUpdate),
     ABOUT("About", Icons.Filled.Info),
 }
 
@@ -495,39 +470,6 @@ private fun AboutRow(label: String, content: @Composable () -> Unit) {
     ) {
         Text(label, color = RemoteMuted, style = MaterialTheme.typography.bodyMedium)
         content()
-    }
-}
-
-@Composable
-private fun GitHubAuthorBadge(username: String) {
-    Row(
-        modifier = Modifier
-            .padding(start = 12.dp)
-            .clip(CircleShape)
-            .background(RemoteAccent.copy(alpha = 0.10f))
-            .border(1.dp, RemoteAccent.copy(alpha = 0.34f), CircleShape)
-            .padding(start = 6.dp, top = 5.dp, end = 12.dp, bottom = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier.size(26.dp).background(RemoteAccent.copy(alpha = 0.16f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_github),
-                contentDescription = "GitHub",
-                modifier = Modifier.size(16.dp),
-                tint = RemoteAccent,
-            )
-        }
-        Text(
-            text = "@$username",
-            color = RemoteText,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -664,8 +606,10 @@ private fun AddTvAppForm(
             packageField = entered
         },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text(if (platform == TvPlatform.WEBOS) "webOS app ID" else "TV package ID") },
-        placeholder = { Text(if (platform == TvPlatform.WEBOS) "netflix" else "com.example.tvapp") },
+        label = { Text(if (platform == TvPlatform.ANDROID_TV) "TV package ID" else "${platform.displayName} app ID") },
+        placeholder = {
+            Text(if (platform == TvPlatform.ANDROID_TV) "com.example.tvapp" else appIdExample(platform).orEmpty())
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Uri,
@@ -744,8 +688,8 @@ private fun AddTvAppForm(
         )
     }
     Text(
-        text = if (platform == TvPlatform.WEBOS) {
-            "Type the app’s name and pick it from the suggestions to fill in its webOS app ID. Apps installed on the connected TV are suggested. Choose a PNG, JPEG, WebP, or SVG file, or paste a direct HTTPS link to one."
+        text = if (platform != TvPlatform.ANDROID_TV) {
+            "Type the app’s name and pick it from the suggestions to fill in its ${platform.displayName} app ID. Apps installed on the connected TV are suggested. Choose a PNG, JPEG, WebP, or SVG file, or paste a direct HTTPS link to one."
         } else {
             "Use the package ID shown in the TV app's information screen. com.example.tvapp is only a format example. Choose a PNG, JPEG, WebP, or SVG file, or paste a direct HTTPS link to one."
         },
@@ -784,13 +728,14 @@ private fun AddTvAppForm(
                     name.isBlank() -> validationMessage = "Enter an app name."
                     platform == TvPlatform.ANDROID_TV && !PACKAGE_ID.matches(normalizedPackage) ->
                         validationMessage = "Enter a valid package ID, such as com.example.tvapp."
-                    platform == TvPlatform.WEBOS && !WEBOS_APP_ID.matches(normalizedPackage) ->
-                        validationMessage = "Enter a valid webOS app ID, such as netflix."
+                    platform != TvPlatform.ANDROID_TV && !TV_APP_ID.matches(normalizedPackage) ->
+                        validationMessage = "Enter a valid ${platform.displayName} app ID" +
+                            (appIdExample(platform)?.let { ", such as $it." } ?: ".")
                     existingShortcuts.any {
                         it.packageName == normalizedPackage &&
                             it.packageName != initialShortcut?.packageName
                     } ->
-                        validationMessage = if (platform == TvPlatform.WEBOS) {
+                        validationMessage = if (platform != TvPlatform.ANDROID_TV) {
                             "That app ID is already in your shortcuts."
                         } else {
                             "That package ID is already in your shortcuts."
@@ -1074,7 +1019,14 @@ fun ShortcutIcon(
 }
 
 private val PACKAGE_ID = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
-private val WEBOS_APP_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+private val TV_APP_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+/** A real app ID shown as an example in the editor; Samsung has no verified one. */
+private fun appIdExample(platform: TvPlatform): String? = when (platform) {
+    TvPlatform.WEBOS -> "netflix"
+    TvPlatform.ROKU -> "12"
+    TvPlatform.ANDROID_TV, TvPlatform.SAMSUNG -> null
+}
 
 private class ShortcutSuggestion(
     val name: String,
@@ -1095,7 +1047,8 @@ private fun shortcutSuggestions(
     installedApps: List<TvInstalledApp>?,
     currentId: String,
 ): List<ShortcutSuggestion> {
-    if (platform == TvPlatform.WEBOS && installedApps != null) {
+    // A connected TV that lists its apps suggests only those; Android TV can't list them.
+    if (platform != TvPlatform.ANDROID_TV && installedApps != null) {
         return installedApps.map { app ->
             ShortcutSuggestion(TvAppCatalog.match(app.id, app.title)?.name ?: app.title, app.id, app.title)
         }

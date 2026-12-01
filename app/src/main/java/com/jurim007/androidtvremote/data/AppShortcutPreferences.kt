@@ -119,11 +119,15 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
     }
 
     suspend fun saveTv(device: TvDevice) {
-        requireNotNull(device.serverCertificateFingerprint) {
-            "A TV must complete pairing before it can be saved."
-        }
-        require(device.platform != TvPlatform.WEBOS || device.clientKey != null) {
-            "A webOS TV must accept the connection before it can be saved."
+        when (device.platform) {
+            // Roku TVs have no pairing; any TV that answers its control API can be saved.
+            TvPlatform.ROKU -> Unit
+            TvPlatform.WEBOS -> require(device.serverCertificateFingerprint != null && device.clientKey != null) {
+                "A webOS TV must accept the connection before it can be saved."
+            }
+            TvPlatform.ANDROID_TV, TvPlatform.SAMSUNG -> requireNotNull(device.serverCertificateFingerprint) {
+                "A TV must complete pairing before it can be saved."
+            }
         }
         dataStore.edit { preferences ->
             val devices = preferences[SAVED_TVS]?.let(::decodeTvDevices).orEmpty()
@@ -268,7 +272,8 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
                             .put("platform", device.platform.name)
                             .put("clientKey", device.clientKey)
                             .put("macAddresses", JSONArray(device.macAddresses))
-                            .put("isGoogleTv", device.isGoogleTv),
+                            .put("isGoogleTv", device.isGoogleTv)
+                            .put("streamingPlayer", device.isStreamingPlayer),
                     )
                 }
             }.toString()
@@ -292,6 +297,7 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
                         List(macs.length()) { macs.optString(it) }.filter(String::isNotBlank)
                     }.orEmpty(),
                     isGoogleTv = if (item.has("isGoogleTv")) item.optBoolean("isGoogleTv") else null,
+                    isStreamingPlayer = item.optBoolean("streamingPlayer", false),
                 )
             }
         }

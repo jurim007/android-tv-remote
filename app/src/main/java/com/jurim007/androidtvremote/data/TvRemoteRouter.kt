@@ -1,6 +1,8 @@
 package com.jurim007.androidtvremote.data
 
 import android.content.Context
+import com.jurim007.androidtvremote.data.roku.RokuRemoteController
+import com.jurim007.androidtvremote.data.samsung.SamsungRemoteController
 import com.jurim007.androidtvremote.data.webos.WebOsRemoteController
 import com.jurim007.androidtvremote.domain.RemoteCommand
 import com.jurim007.androidtvremote.domain.RemoteController
@@ -27,34 +29,39 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 
-/** Sends each TV to the controller for its platform and merges what both report. */
+/** Sends each TV to the controller for its platform and merges what they all report. */
 class TvRemoteRouter(context: Context) : RemoteController {
     private val androidTv = AndroidTvRemoteController(context)
-    private val webOs = WebOsRemoteController(context)
+    private val controllers: Map<TvPlatform, RemoteController> = mapOf(
+        TvPlatform.ANDROID_TV to androidTv,
+        TvPlatform.WEBOS to WebOsRemoteController(context),
+        TvPlatform.SAMSUNG to SamsungRemoteController(context),
+        TvPlatform.ROKU to RokuRemoteController(context),
+    )
     // Unconfined keeps the combined state in step with the controllers' own updates.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val activePlatform = MutableStateFlow(TvPlatform.ANDROID_TV)
 
+    private val platforms = controllers.keys.toList()
+
     override val connectionState: StateFlow<TvConnectionState> =
-        combine(activePlatform, androidTv.connectionState, webOs.connectionState) { platform, android, webos ->
-            if (platform == TvPlatform.WEBOS) webos else android
+        combine(activePlatform, combine(controllers.values.map { it.connectionState }) { it.toList() }) { platform, states ->
+            states[platforms.indexOf(platform)]
         }.stateIn(scope, SharingStarted.Eagerly, androidTv.connectionState.value)
 
     override val discoveredDevices: StateFlow<List<TvDevice>> =
-        combine(androidTv.discoveredDevices, webOs.discoveredDevices) { android, webos ->
-            (android + webos).distinctBy(TvDevice::id).sortedBy(TvDevice::name)
+        combine(controllers.values.map { it.discoveredDevices }) { lists ->
+            lists.flatMap { it }.distinctBy(TvDevice::id).sortedBy(TvDevice::name)
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     override val messages: SharedFlow<String> =
-        merge(androidTv.messages, webOs.messages).shareIn(scope, SharingStarted.Eagerly)
+        merge(*controllers.values.map { it.messages }.toTypedArray()).shareIn(scope, SharingStarted.Eagerly)
 
     private val active: RemoteController
         get() = controller(activePlatform.value)
 
-    private fun controller(platform: TvPlatform): RemoteController = when (platform) {
-        TvPlatform.ANDROID_TV -> androidTv
-        TvPlatform.WEBOS -> webOs
-    }
+    private fun controller(platform: TvPlatform): RemoteController =
+        controllers[platform] ?: throw IllegalStateException("${platform.displayName} TVs aren’t supported yet.")
 
     private suspend fun activate(platform: TvPlatform) {
         if (activePlatform.value == platform) return
@@ -64,32 +71,31 @@ class TvRemoteRouter(context: Context) : RemoteController {
         activePlatform.value = platform
     }
 
+    /** Scans for every kind of TV at once; they're listed together under Nearby TVs. */
     override fun startDiscovery() {
-        androidTv.startDiscovery()
-        webOs.startDiscovery()
+        controllers.values.forEach(RemoteController::startDiscovery)
     }
 
     override fun stopDiscovery() {
-        androidTv.stopDiscovery()
-        webOs.stopDiscovery()
+        controllers.values.forEach(RemoteController::stopDiscovery)
     }
 
     override suspend fun beginPairing(device: TvDevice): TvDevice? {
         val platform = when {
-            device.platform == TvPlatform.WEBOS -> TvPlatform.WEBOS
+            device.platform != TvPlatform.ANDROID_TV -> device.platform
             androidTv.discoveredDevices.value.any { it.id == device.id } -> TvPlatform.ANDROID_TV
-            device.serverCertificateFingerprint != null -> device.platform
+            device.serverCertificateFingerprint != null -> TvPlatform.ANDROID_TV
             // Typed in by address: check which kind of TV answers there.
             else -> detectPlatform(device.host)
         }
         activate(platform)
-        return controller(platform).beginPairing(
-            if (platform == TvPlatform.WEBOS) {
-                device.copy(port = TvDevice.WEBOS_PORT, platform = TvPlatform.WEBOS)
-            } else {
-                device
-            },
-        )
+        val port = when (platform) {
+            TvPlatform.ANDROID_TV -> device.port
+            TvPlatform.WEBOS -> TvDevice.WEBOS_PORT
+            TvPlatform.SAMSUNG -> TvDevice.SAMSUNG_PORT
+            TvPlatform.ROKU -> TvDevice.ROKU_PORT
+        }
+        return controller(platform).beginPairing(device.copy(port = port, platform = platform))
     }
 
     override suspend fun completePairing(pin: String, deviceName: String): TvDevice =
@@ -101,8 +107,7 @@ class TvRemoteRouter(context: Context) : RemoteController {
     }
 
     override suspend fun cancelPendingPairing() {
-        androidTv.cancelPendingPairing()
-        webOs.cancelPendingPairing()
+        controllers.values.forEach { it.cancelPendingPairing() }
     }
 
     override suspend fun disconnect() {
@@ -129,17 +134,27 @@ class TvRemoteRouter(context: Context) : RemoteController {
     }
 
     override fun close() {
-        androidTv.close()
-        webOs.close()
+        controllers.values.forEach(RemoteController::close)
         scope.cancel()
     }
 
-    /** Android TV answers on its pairing port and webOS on its remote port. */
+    /**
+     * Probes an address typed into Add by IP. Android TV answers on its pairing port, Samsung
+     * and Roku on their control APIs, and webOS on its remote port.
+     */
     private suspend fun detectPlatform(host: String): TvPlatform = withContext(Dispatchers.IO) {
         coroutineScope {
             val android = async { isPortOpen(host, TvDevice.PAIRING_PORT) }
+            val samsung = async { SamsungRemoteController.readDeviceInfo(host) != null }
+            val roku = async { RokuRemoteController.readDeviceInfo(host) != null }
             val webos = async { isPortOpen(host, TvDevice.WEBOS_PORT) }
-            if (!android.await() && webos.await()) TvPlatform.WEBOS else TvPlatform.ANDROID_TV
+            when {
+                android.await() -> TvPlatform.ANDROID_TV
+                samsung.await() -> TvPlatform.SAMSUNG
+                roku.await() -> TvPlatform.ROKU
+                webos.await() -> TvPlatform.WEBOS
+                else -> TvPlatform.ANDROID_TV
+            }
         }
     }
 

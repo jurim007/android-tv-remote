@@ -1,5 +1,6 @@
 package com.jurim007.androidtvremote.data.webos
 
+import com.jurim007.androidtvremote.data.net.WakeOnLan
 import com.jurim007.androidtvremote.domain.RemoteCommand
 import com.jurim007.androidtvremote.domain.TvDevice
 import com.jurim007.androidtvremote.domain.TvInstalledApp
@@ -80,12 +81,12 @@ class WebOsProtocolTest {
 
     @Test
     fun magicPacketRepeatsTheMacSixteenTimes() {
-        val packet = WebOsRemoteController.magicPacket("A8:23:FE:01:02:03")!!
+        val packet = WakeOnLan.magicPacket("A8:23:FE:01:02:03")!!
         assertEquals(6 + 16 * 6, packet.size)
         assertTrue(packet.take(6).all { it == 0xFF.toByte() })
         assertEquals(0xA8.toByte(), packet[6])
         assertEquals(0x03.toByte(), packet.last())
-        assertNull(WebOsRemoteController.magicPacket("bad"))
+        assertNull(WakeOnLan.magicPacket("bad"))
     }
 
     @Test

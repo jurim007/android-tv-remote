@@ -31,16 +31,6 @@ require(releaseMajor <= 2099 && releaseMinor <= 999 && releasePatch <= 999) {
 }
 val releaseVersionCode = releaseMajor * 1_000_000 + releaseMinor * 1_000 + releasePatch + 1
 
-val githubLogin = Regex("[A-Za-z0-9][A-Za-z0-9-]{0,38}")
-val githubRemote = Regex(
-    """(?:git@github\.com:|(?:https?|ssh)://(?:[^/@]+@)?(?:ssh\.)?github\.com(?::\d+)?/)([A-Za-z0-9-]+)/[^/]+/?""",
-)
-val githubAuthor = providers.environmentVariable("GITHUB_REPOSITORY_OWNER").orNull
-    ?.takeIf(githubLogin::matches)
-    ?: gitOutput("remote", "get-url", "origin")
-        ?.let(githubRemote::matchEntire)?.groupValues?.get(1)?.takeIf(githubLogin::matches)
-        .orEmpty()
-
 android {
     namespace = "com.jurim007.androidtvremote"
     compileSdk = 36
@@ -52,7 +42,6 @@ android {
         testInstrumentationRunner = "com.jurim007.androidtvremote.data.ShortcutTestRunner"
         versionCode = releaseVersionCode
         versionName = releaseVersion
-        buildConfigField("String", "GITHUB_AUTHOR", "\"$githubAuthor\"")
     }
 
     compileOptions {
