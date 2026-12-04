@@ -43,6 +43,7 @@ internal class SamsungRemoteController(context: Context) : LanRemoteController<S
             port = TvDevice.SAMSUNG_PORT,
             platform = TvPlatform.SAMSUNG,
             macAddresses = info.macAddresses,
+            deviceId = info.id,
         )
     }
     override val discoveredDevices: StateFlow<List<TvDevice>> = discovery.devices
@@ -86,6 +87,7 @@ internal class SamsungRemoteController(context: Context) : LanRemoteController<S
                     ?: throw IOException("The TV certificate was not received."),
                 clientKey = SamsungProtocol.connectToken(event),
                 macAddresses = info.macAddresses.ifEmpty { device.macAddresses },
+                deviceId = info.id ?: device.deviceId,
             )
         } finally {
             socket.close()

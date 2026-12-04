@@ -3,6 +3,7 @@ package com.jurim007.androidtvremote.data
 import android.content.Context
 import com.jurim007.androidtvremote.data.roku.RokuRemoteController
 import com.jurim007.androidtvremote.data.samsung.SamsungRemoteController
+import com.jurim007.androidtvremote.data.webos.WebOsDiscovery
 import com.jurim007.androidtvremote.data.webos.WebOsRemoteController
 import com.jurim007.androidtvremote.domain.RemoteCommand
 import com.jurim007.androidtvremote.domain.RemoteController
@@ -136,6 +137,19 @@ class TvRemoteRouter(context: Context) : RemoteController {
     override fun close() {
         controllers.values.forEach(RemoteController::close)
         scope.cancel()
+    }
+
+    /**
+     * Looks up the identifier a TV keeps when its IP address changes, for TVs saved before it was
+     * recorded. Android TV is identified by the certificate pinned at pairing, so it needs none.
+     */
+    suspend fun identify(device: TvDevice): String? = withContext(Dispatchers.IO) {
+        when (device.platform) {
+            TvPlatform.ANDROID_TV -> null
+            TvPlatform.WEBOS -> WebOsDiscovery.readDeviceId(device.host)
+            TvPlatform.SAMSUNG -> SamsungRemoteController.readDeviceInfo(device.host)?.id
+            TvPlatform.ROKU -> RokuRemoteController.readDeviceInfo(device.host)?.serial
+        }
     }
 
     /**

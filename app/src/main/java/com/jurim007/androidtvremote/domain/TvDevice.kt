@@ -23,9 +23,21 @@ data class TvDevice(
     val isGoogleTv: Boolean? = null,
     /** A streaming player plugged into a TV, such as a Roku stick, which can't control the TV itself. */
     val isStreamingPlayer: Boolean = false,
+    /**
+     * An identifier the TV keeps when its IP address changes: the webOS UPnP UUID, the Samsung
+     * device UDN or the Roku serial number. Android TV uses its certificate fingerprint instead.
+     */
+    val deviceId: String? = null,
 ) {
     val id: String
         get() = "$host:$port"
+
+    /** What identifies this TV regardless of its address, or null until it's known. */
+    val stableId: String?
+        get() = when (platform) {
+            TvPlatform.ANDROID_TV -> serverCertificateFingerprint?.uppercase()
+            else -> deviceId
+        }
 
     /** What this TV can do; controls it can't do are hidden like the microphone on webOS. */
     val capabilities: Set<TvCapability>
@@ -84,3 +96,7 @@ fun tvTypeLabel(tv: TvDevice?, state: TvConnectionState): String? {
         null -> null
     }
 }
+
+/** Normalizes a TV's identifier so the same TV always compares equal, e.g. "uuid:AB-12" → "ab-12". */
+fun normalizeDeviceId(raw: String?): String? =
+    raw?.trim()?.removePrefix("uuid:")?.removePrefix("UUID:")?.substringBefore("::")?.trim()?.lowercase()?.takeIf(String::isNotEmpty)

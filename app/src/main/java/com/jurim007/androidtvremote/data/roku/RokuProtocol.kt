@@ -5,6 +5,7 @@ import com.jurim007.androidtvremote.data.net.WakeOnLan
 import com.jurim007.androidtvremote.domain.RemoteCommand
 import com.jurim007.androidtvremote.domain.TvAppCatalog
 import com.jurim007.androidtvremote.domain.TvInstalledApp
+import com.jurim007.androidtvremote.domain.normalizeDeviceId
 import java.net.URLEncoder
 
 /**
@@ -65,6 +66,8 @@ internal object RokuProtocol {
         val isTv: Boolean,
         val macAddresses: List<String>,
         val powerMode: String?,
+        /** The serial number, which stays the same when the Roku's IP address changes. */
+        val serial: String? = null,
     ) {
         /** Roku TVs report `PowerOn`; standby shows as `Ready`, `DisplayOff` or similar. */
         val isPoweredOn: Boolean
@@ -81,6 +84,7 @@ internal object RokuProtocol {
             isTv = SimpleXml.text(xml, "is-tv") == "true",
             macAddresses = listOf("ethernet-mac", "wifi-mac").mapNotNull { WakeOnLan.normalize(SimpleXml.text(xml, it)) },
             powerMode = SimpleXml.text(xml, "power-mode"),
+            serial = normalizeDeviceId(SimpleXml.text(xml, "serial-number")),
         )
     }
 

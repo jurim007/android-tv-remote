@@ -294,6 +294,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 if (shortcutPreferences.selectTv(device.id)) {
                     remoteController.connect(device)
+                    rememberIdentity(device)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -302,6 +303,18 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     reportFailure("Could not connect to the TV", error)
                 }
             }
+        }
+    }
+
+    /** Fills in the stable identifier of a TV saved before it was recorded, after it connects. */
+    private suspend fun rememberIdentity(device: TvDevice) {
+        if (device.stableId != null || connectionState.value.phase != TvConnectionPhase.CONNECTED) return
+        try {
+            remoteController.identify(device)?.let { shortcutPreferences.setDeviceId(device.id, it) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not read the TV's identifier", error)
         }
     }
 

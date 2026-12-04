@@ -56,6 +56,7 @@ internal class RokuRemoteController(context: Context) : LanRemoteController<Roku
             platform = TvPlatform.ROKU,
             isStreamingPlayer = !info.isTv,
             macAddresses = info.macAddresses.ifEmpty { device.macAddresses },
+            deviceId = info.serial ?: device.deviceId,
         )
     }
 
@@ -215,6 +216,7 @@ internal class RokuRemoteController(context: Context) : LanRemoteController<Roku
             platform = TvPlatform.ROKU,
             isStreamingPlayer = !isTv,
             macAddresses = macAddresses,
+            deviceId = serial,
         )
     }
 }

@@ -3,6 +3,7 @@ package com.jurim007.androidtvremote.data.samsung
 import com.jurim007.androidtvremote.data.net.WakeOnLan
 import com.jurim007.androidtvremote.domain.RemoteCommand
 import com.jurim007.androidtvremote.domain.TvInstalledApp
+import com.jurim007.androidtvremote.domain.normalizeDeviceId
 import java.util.Base64
 import okhttp3.HttpUrl
 import org.json.JSONObject
@@ -116,7 +117,13 @@ internal object SamsungProtocol {
         return InstalledApps(apps.distinctBy(TvInstalledApp::id), types)
     }
 
-    class DeviceInfo(val name: String?, val macAddresses: List<String>, val model: String?)
+    class DeviceInfo(
+        val name: String?,
+        val macAddresses: List<String>,
+        val model: String?,
+        /** The device UDN, which stays the same when the TV's IP address changes. */
+        val id: String? = null,
+    )
 
     /** Reads `GET /api/v2/`, which Tizen TVs answer with a `device` object. */
     fun parseDeviceInfo(body: String): DeviceInfo? {
@@ -131,6 +138,8 @@ internal object SamsungProtocol {
             name = name,
             macAddresses = listOfNotNull(WakeOnLan.normalize(device.optString("wifiMac"))),
             model = device.optString("modelName").takeIf(String::isNotBlank),
+            // Home Assistant identifies Samsung TVs the same way: device.udn, else the top-level id.
+            id = normalizeDeviceId(device.optString("udn").ifBlank { json.optString("id") }),
         )
     }
 

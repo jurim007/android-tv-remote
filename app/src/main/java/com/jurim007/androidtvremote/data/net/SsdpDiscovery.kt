@@ -116,6 +116,36 @@ internal class SsdpDiscovery(
             "MX: 2\r\n" +
             "ST: $searchTarget\r\n\r\n"
 
+        /** Sends a search for [searchTarget] to one [host] and returns its reply, or null. */
+        fun queryHost(host: String, searchTarget: String, timeoutMs: Int = 2_000): Map<String, String>? = try {
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 500
+                val query = searchRequest(searchTarget).toByteArray(Charsets.US_ASCII)
+                val target = InetAddress.getByName(host)
+                val buffer = ByteArray(2048)
+                val deadline = System.currentTimeMillis() + timeoutMs
+                var nextSend = 0L
+                var reply: Map<String, String>? = null
+                while (reply == null && System.currentTimeMillis() < deadline) {
+                    if (System.currentTimeMillis() >= nextSend) {
+                        socket.send(DatagramPacket(query, query.size, target, SSDP_PORT))
+                        nextSend = System.currentTimeMillis() + 700
+                    }
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    }
+                    if (packet.address != target) continue
+                    reply = parseResponse(String(packet.data, 0, packet.length, Charsets.UTF_8), searchTarget)
+                }
+                reply
+            }
+        } catch (error: IOException) {
+            null
+        }
+
         /** The reply's headers, keyed in upper case, when it answers a search for [searchTarget]. */
         fun parseResponse(response: String, searchTarget: String): Map<String, String>? {
             val lines = response.split("\r\n", "\n")
