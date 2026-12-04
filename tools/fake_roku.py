@@ -75,6 +75,7 @@ class FakeRoku:
     <model-name>{'Roku Express' if self.args.stick else 'Fake Roku TV'}</model-name>
     <is-tv>{is_tv}</is-tv>
     <is-stick>{'true' if self.args.stick else 'false'}</is-stick>
+    <serial-number>{escape(self.args.serial)}</serial-number>
     <wifi-mac>02:00:00:52:4b:01</wifi-mac>
     <ethernet-mac>02:00:00:52:4b:02</ethernet-mac>
     <user-device-name>{escape(self.args.name)}</user-device-name>
@@ -185,7 +186,7 @@ def serve_ssdp(tv):
         text = data.decode("utf-8", "replace")
         if text.startswith("M-SEARCH") and "roku:ecp" in text:
             reply = ("HTTP/1.1 200 OK\r\nCache-Control: max-age=3600\r\nST: roku:ecp\r\n"
-                     f"Location: http://{tv.ip}:8060/\r\nUSN: uuid:roku:ecp:FAKE0000001\r\n\r\n")
+                     f"Location: http://{tv.ip}:8060/\r\nUSN: uuid:roku:ecp:{tv.args.serial}\r\n\r\n")
             sock.sendto(reply.encode(), address)
 
 
@@ -195,6 +196,8 @@ def main():
     parser.add_argument("--stick", action="store_true", help="act as a streaming stick, not a TV")
     parser.add_argument("--limited", action="store_true", help="refuse requests, like Control by mobile apps off")
     parser.add_argument("--no-ssdp", action="store_true", help="don't answer discovery (test Add by IP)")
+    parser.add_argument("--serial", default="FAKE0000001",
+                        help="serial number, the identity the app uses to find the Roku again after an IP change")
     args = parser.parse_args()
     tv = FakeRoku(args)
     if not args.no_ssdp:

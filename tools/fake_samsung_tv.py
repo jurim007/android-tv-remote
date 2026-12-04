@@ -69,7 +69,9 @@ class FakeTv:
                 "TokenAuthSupport": "true",
                 "PowerState": "on",
                 "ip": self.ip,
+                "udn": f"uuid:{self.args.udn}",
             },
+            "id": f"uuid:{self.args.udn}",
             "name": self.args.name,
             "type": "Samsung SmartTV",
             "uri": f"http://{self.ip}:8001/api/v2/",
@@ -257,7 +259,7 @@ def serve_ssdp(tv):
         if text.startswith("M-SEARCH") and SEARCH_TARGET in text:
             reply = ("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\n"
                      f"LOCATION: http://{tv.ip}:8001/api/v2/\r\nSERVER: FakeTizen/1.0 UPnP/1.0\r\n"
-                     f"ST: {SEARCH_TARGET}\r\nUSN: uuid:fake-samsung::{SEARCH_TARGET}\r\n\r\n")
+                     f"ST: {SEARCH_TARGET}\r\nUSN: uuid:{tv.args.udn}::{SEARCH_TARGET}\r\n\r\n")
             sock.sendto(reply.encode(), address)
 
 
@@ -277,6 +279,8 @@ def main():
     parser.add_argument("--deny", action="store_true", help="refuse pairing, like choosing Deny on the TV")
     parser.add_argument("--no-text-field", action="store_true", help="don't report an open text field")
     parser.add_argument("--no-ssdp", action="store_true", help="don't answer discovery (test Add by IP)")
+    parser.add_argument("--udn", default="0f6e7a52-5a4d-4f00-8000-000000000001",
+                        help="device UUID, the identity the app uses to find the TV again after an IP change")
     args = parser.parse_args()
     tv = FakeTv(args)
 
