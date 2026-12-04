@@ -65,7 +65,9 @@ The status dot turns green when the remote is connected. Choose a saved TV from 
 
 Open **Remote settings** from the TV selector. Switch between **D-pad** and **Touchpad** on the home screen. In **Remote settings → Remote layout**, turn off **Show Navigation Mode Selector** to hide the selector while keeping the current mode. You can also toggle the TV type badge, volume, channels, Mute, Source, app shortcuts, and the microphone. Controls the selected TV can’t use, such as the microphone on webOS, are hidden along with their settings. The navigation pad expands into the space freed by hidden side controls. With the microphone shown, it stays in place and appears dimmed until a voice-capable TV is connected.
 
-Under **Button behavior**, vibration starts on and phone volume-key control starts off. Enable **Phone volume buttons** to adjust a connected TV that supports volume control. **Restore defaults** asks for confirmation and resets the remote preferences and the selected TV’s shortcuts. Paired TVs stay saved.
+Each saved TV keeps its own layout, including D-pad or Touchpad and the phone volume buttons setting, so switching TVs switches the layout too. A newly added TV starts with the layout you were using. With no TV selected, these settings change the default layout. Vibration applies to every TV.
+
+Under **Button behavior**, vibration starts on and phone volume-key control starts off. Enable **Phone volume buttons** to adjust a connected TV that supports volume control. **Restore defaults** asks for confirmation and resets the selected TV’s layout and shortcuts, plus vibration. Other TVs keep their layouts, and paired TVs stay saved.
 
 <p>
   <img src="docs/screenshots/remote-settings.jpg" alt="Remote settings overview with direct links to layout, shortcuts, button behavior, devices, and app information" width="230">

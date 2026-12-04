@@ -3,6 +3,7 @@ package com.jurim007.androidtvremote.data
 import android.content.Context
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -26,7 +27,9 @@ import org.json.JSONObject
 
 private val Context.preferencesDataStore by preferencesDataStore(
     name = "remote_preferences",
-    produceMigrations = { listOf(AppShortcutPreferences.shortcutMigration) },
+    produceMigrations = {
+        listOf(AppShortcutPreferences.shortcutMigration, AppShortcutPreferences.layoutMigration)
+    },
 )
 
 data class SelectedTvShortcuts(val tvId: String?, val items: List<TvAppShortcut>)
@@ -37,6 +40,13 @@ internal data class RemoteLayoutPreferences(
     val options: Set<RemoteOption>,
     val savedTvs: List<TvDevice>,
 )
+
+/** A TV's own remote layout: which controls show, and D-pad or touchpad. */
+internal data class TvLayout(val options: Set<RemoteOption>, val touchpadEnabled: Boolean) {
+    companion object {
+        val DEFAULT = TvLayout(RemoteOption.defaults.filter { it.perTv }.toSet(), touchpadEnabled = false)
+    }
+}
 
 class AppShortcutPreferences internal constructor(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.preferencesDataStore)
@@ -52,24 +62,31 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
             val platform = savedTvs.firstOrNull { it.id == tvId }?.platform ?: TvPlatform.ANDROID_TV
             val shortcuts = preferences[shortcutKey(tvId)]?.let(::decodeShortcuts)
                 ?: TvAppCatalog.defaultShortcuts(platform, installed = null)
+            // Read from the same snapshot as the selection, so switching TVs switches at once.
+            val layout = readLayout(preferences, savedTvs.firstOrNull { it.id == tvId })
             RemoteLayoutPreferences(
                 shortcuts = SelectedTvShortcuts(tvId, shortcuts.take(MAX_TV_SHORTCUTS)),
-                touchpadEnabled = preferences[TOUCHPAD_ENABLED] ?: false,
-                options = readRemoteOptions(preferences),
+                touchpadEnabled = layout.touchpadEnabled,
+                options = layout.options,
                 savedTvs = savedTvs,
             )
         }
 
     val shortcuts: Flow<SelectedTvShortcuts> = remoteLayout.map { it.shortcuts }
-    val remoteOptions: Flow<Set<RemoteOption>> = dataStore.data.map(::readRemoteOptions)
+    val remoteOptions: Flow<Set<RemoteOption>> = remoteLayout.map { it.options }
 
-    private fun readRemoteOptions(preferences: Preferences): Set<RemoteOption> =
-        RemoteOption.entries.filter { option ->
-            preferences[optionKeys.getValue(option)] ?: option.enabledByDefault
-        }.toSet()
-
+    /** Changes [option] for the selected TV, or for the default layout when no TV is selected. */
     suspend fun setRemoteOption(option: RemoteOption, enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[optionKeys.getValue(option)] = enabled }
+        dataStore.edit { preferences ->
+            val tv = selectedTv(preferences)
+            if (option.perTv && tv != null) {
+                val layout = readLayout(preferences, tv)
+                val options = if (enabled) layout.options + option else layout.options - option
+                preferences[layoutKey(tv)] = encodeLayout(layout.copy(options = options))
+            } else {
+                preferences[optionKeys.getValue(option)] = enabled
+            }
+        }
     }
 
     val savedTvs: Flow<List<TvDevice>> = dataStore.data.map { preferences ->
@@ -103,18 +120,35 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
         }
     }
 
+    /** Picks D-pad or touchpad for the selected TV, or for the default layout. */
     suspend fun setTouchpadEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
-            preferences[TOUCHPAD_ENABLED] = enabled
+            val tv = selectedTv(preferences)
+            if (tv != null) {
+                preferences[layoutKey(tv)] = encodeLayout(readLayout(preferences, tv).copy(touchpadEnabled = enabled))
+            } else {
+                preferences[TOUCHPAD_ENABLED] = enabled
+            }
         }
     }
 
+    /**
+     * Resets [tvId]'s layout, shortcuts and Source setting to the app defaults, or the default
+     * layout when [tvId] is null. Phone-wide settings such as vibration are reset too; other TVs
+     * keep their layouts.
+     */
     suspend fun restoreRemoteDefaults(tvId: String?) {
         dataStore.edit { preferences ->
-            preferences.remove(TOUCHPAD_ENABLED)
+            val tv = tvId?.let { id -> savedTvsOf(preferences).firstOrNull { it.id == id } }
             preferences.remove(shortcutKey(tvId))
-            preferences.remove(TCL_INPUTS_TV_IDS)
-            optionKeys.values.forEach { preferences.remove(it) }
+            RemoteOption.entries.filterNot { it.perTv }.forEach { preferences.remove(optionKeys.getValue(it)) }
+            if (tv != null) {
+                preferences[layoutKey(tv)] = encodeLayout(TvLayout.DEFAULT)
+                preferences[TCL_INPUTS_TV_IDS] = preferences[TCL_INPUTS_TV_IDS].orEmpty() - tv.id
+            } else {
+                preferences.remove(TOUCHPAD_ENABLED)
+                optionKeys.values.forEach { preferences.remove(it) }
+            }
         }
     }
 
@@ -136,6 +170,13 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
             val saved = if (device.isGoogleTv == null) device.copy(isGoogleTv = previous?.isGoogleTv) else device
             preferences[SAVED_TVS] =
                 encodeTvDevices(devices.filterNot { it.id == device.id } + saved)
+            if (preferences[layoutKey(saved)] == null) {
+                // A TV paired again keeps its layout; a new TV starts from the one in use.
+                val layout = previous?.let { preferences[layoutKey(it)] }
+                    ?: encodeLayout(readLayout(preferences, selectedTv(preferences, devices)))
+                preferences[layoutKey(saved)] = layout
+                previous?.let { if (layoutKey(it) != layoutKey(saved)) preferences.remove(layoutKey(it)) }
+            }
             if (devices.isEmpty()) {
                 val unassigned = shortcutKey(null)
                 val destination = shortcutKey(device.id)
@@ -183,10 +224,11 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
     suspend fun setDeviceId(tvId: String, deviceId: String) {
         dataStore.edit { preferences ->
             val devices = preferences[SAVED_TVS]?.let(::decodeTvDevices) ?: return@edit
-            if (devices.none { it.id == tvId && it.deviceId != deviceId }) return@edit
+            val tv = devices.firstOrNull { it.id == tvId && it.deviceId != deviceId } ?: return@edit
             preferences[SAVED_TVS] = encodeTvDevices(
                 devices.map { if (it.id == tvId) it.copy(deviceId = deviceId) else it },
             )
+            moveLayout(preferences, tv, tv.copy(deviceId = deviceId))
         }
     }
 
@@ -208,6 +250,7 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
                 preferences.remove(shortcutKey(old.id))
                 preferences[shortcutKey(moved.id)] = shortcuts
             }
+            moveLayout(preferences, saved, saved.copy(host = moved.host, port = moved.port))
             val tclTvs = preferences[TCL_INPUTS_TV_IDS].orEmpty()
             if (old.id in tclTvs) preferences[TCL_INPUTS_TV_IDS] = tclTvs - old.id + moved.id
             if (preferences[SELECTED_TV_ID] == old.id) preferences[SELECTED_TV_ID] = moved.id
@@ -231,13 +274,30 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
     suspend fun removeTv(deviceId: String) {
         dataStore.edit { preferences ->
             val devices = preferences[SAVED_TVS]?.let(::decodeTvDevices).orEmpty()
-            preferences[SAVED_TVS] =
-                encodeTvDevices(devices.filterNot { it.id == deviceId })
+            val removed = devices.filter { it.id == deviceId }
+            val remaining = devices.filterNot { it.id == deviceId }
+            preferences[SAVED_TVS] = encodeTvDevices(remaining)
+            // Another saved entry for the same TV still uses a shared layout.
+            removed.map(::layoutKey).filterNot { key -> remaining.any { layoutKey(it) == key } }
+                .forEach { preferences.remove(it) }
             preferences[TCL_INPUTS_TV_IDS] = preferences[TCL_INPUTS_TV_IDS].orEmpty() - deviceId
             if (preferences[SELECTED_TV_ID] == deviceId) {
                 preferences.remove(SELECTED_TV_ID)
             }
         }
+    }
+
+    private fun selectedTv(preferences: Preferences, devices: List<TvDevice> = savedTvsOf(preferences)): TvDevice? =
+        devices.firstOrNull { it.id == preferences[SELECTED_TV_ID] }
+
+    /** Moves a TV's layout when the key it is stored under changes, unless one is already there. */
+    private fun moveLayout(preferences: MutablePreferences, from: TvDevice, to: TvDevice) {
+        val source = layoutKey(from)
+        val destination = layoutKey(to)
+        if (source == destination) return
+        val layout = preferences[source] ?: return
+        preferences.remove(source)
+        if (preferences[destination] == null) preferences[destination] = layout
     }
 
     internal companion object {
@@ -249,6 +309,60 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
         val TCL_INPUTS_TV_IDS = stringSetPreferencesKey("tcl_inputs_tv_ids")
 
         private val SHORTCUTS_MIGRATED = booleanPreferencesKey("tv_app_shortcuts_migrated")
+        private val LAYOUTS_MIGRATED = booleanPreferencesKey("per_tv_layouts_migrated")
+
+        private fun savedTvsOf(preferences: Preferences): List<TvDevice> =
+            preferences[SAVED_TVS]?.let(::decodeTvDevices).orEmpty()
+
+        /** A TV's layout follows its stable identity, or its address until that is known. */
+        fun layoutKey(tv: TvDevice) = stringPreferencesKey("remote_layout_for_${tv.stableId ?: tv.id}")
+
+        /** The layout shown when no TV is selected, kept in the original app-wide keys. */
+        private fun readDefaultLayout(preferences: Preferences) = TvLayout(
+            options = RemoteOption.entries.filter { it.perTv && (preferences[optionKeys.getValue(it)] ?: it.enabledByDefault) }.toSet(),
+            touchpadEnabled = preferences[TOUCHPAD_ENABLED] ?: false,
+        )
+
+        /** [tv]'s layout (or the default layout) plus the phone-wide options. */
+        fun readLayout(preferences: Preferences, tv: TvDevice?): TvLayout {
+            val layout = tv?.let { preferences[layoutKey(it)] }?.let(::decodeLayout) ?: readDefaultLayout(preferences)
+            val phoneWide = RemoteOption.entries.filter {
+                !it.perTv && (preferences[optionKeys.getValue(it)] ?: it.enabledByDefault)
+            }
+            return layout.copy(options = layout.options + phoneWide)
+        }
+
+        fun encodeLayout(layout: TvLayout): String = JSONObject().apply {
+            RemoteOption.entries.filter { it.perTv }.forEach { put(it.preferenceKey, it in layout.options) }
+            put(TOUCHPAD_ENABLED.name, layout.touchpadEnabled)
+        }.toString()
+
+        fun decodeLayout(encoded: String): TvLayout? = try {
+            val json = JSONObject(encoded)
+            TvLayout(
+                options = RemoteOption.entries.filter { it.perTv && json.optBoolean(it.preferenceKey, it.enabledByDefault) }.toSet(),
+                touchpadEnabled = json.optBoolean(TOUCHPAD_ENABLED.name, false),
+            )
+        } catch (_: org.json.JSONException) {
+            null
+        }
+
+        /** Gives every TV saved before layouts were per TV a copy of the layout it was using. */
+        val layoutMigration = object : DataMigration<Preferences> {
+            override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+                currentData[LAYOUTS_MIGRATED] != true
+
+            override suspend fun migrate(currentData: Preferences): Preferences =
+                currentData.toMutablePreferences().apply {
+                    val layout = encodeLayout(readDefaultLayout(currentData))
+                    savedTvsOf(currentData).forEach { tv ->
+                        if (this[layoutKey(tv)] == null) this[layoutKey(tv)] = layout
+                    }
+                    this[LAYOUTS_MIGRATED] = true
+                }
+
+            override suspend fun cleanUp() = Unit
+        }
 
         private fun shortcutKey(tvId: String?) = stringPreferencesKey(
             if (tvId == null) "unassigned_tv_app_shortcuts" else "tv_app_shortcuts_for_$tvId",
