@@ -41,6 +41,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -79,6 +82,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
@@ -141,6 +145,8 @@ fun RemoteSettingsDialog(
     capabilities: Set<TvCapability>,
     defaultShortcuts: List<TvAppShortcut>,
     installedApps: List<TvInstalledApp>?,
+    isSupporter: Boolean,
+    onOpenSupport: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var removeShortcut by remember { mutableStateOf<TvAppShortcut?>(null) }
@@ -170,9 +176,11 @@ fun RemoteSettingsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ResizeDialogForKeyboard()
+        KeepDialogFullScreen()
+        SizeDialogWindow()
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
+                .fillMaxWidth()
                 .heightIn(max = 680.dp)
                 .background(
                     Brush.linearGradient(
@@ -249,11 +257,15 @@ fun RemoteSettingsDialog(
                         TvConnectionPhase.DISCOVERING -> "Searching for TVs"
                         TvConnectionPhase.CONNECTING -> "Connecting to TV"
                         TvConnectionPhase.PAIRING -> "Pairing with TV"
-                        TvConnectionPhase.ERROR -> connectionState.message ?: "Connection error"
+                        TvConnectionPhase.ERROR -> connectionState.message?.substringBefore('\n') ?: "Connection error"
                         TvConnectionPhase.DISCONNECTED -> "No TV connected"
                     }
                     when (page) {
-                        null -> SettingsOverview(shortcuts.size, connectionDescription) { page = it }
+                        null -> {
+                            SettingsOverview(shortcuts.size, connectionDescription) { page = it }
+                            Spacer(Modifier.height(12.dp))
+                            AboutSection(isSupporter = isSupporter, onOpenSupport = onOpenSupport)
+                        }
                         SettingsPage.SHORTCUTS -> {
                             Text(
                                 text = "Add up to eight shortcuts by app name or package ID.",
@@ -338,11 +350,6 @@ fun RemoteSettingsDialog(
                                 enabled = RemoteOption.VIBRATION in options,
                             ) { onOptionChange(RemoteOption.VIBRATION, it) }
                         }
-                        SettingsPage.ABOUT -> {
-                            AboutRow("Version") {
-                                Text(BuildConfig.VERSION_NAME, color = RemoteText)
-                            }
-                        }
                     }
                 }
             }
@@ -370,7 +377,10 @@ fun RemoteSettingsDialog(
         val resetRemote = target == RestoreTarget.REMOTE
         AlertDialog(
             onDismissRequest = { restoreTarget = null },
-            title = { Text(if (resetRemote) "Restore remote defaults?" else "Restore default shortcuts?") },
+            title = {
+                KeepDialogFullScreen()
+                Text(if (resetRemote) "Restore remote defaults?" else "Restore default shortcuts?")
+            },
             text = {
                 Text(
                     if (resetRemote) {
@@ -421,7 +431,6 @@ private fun SettingsOverview(shortcutCount: Int, connectionDescription: String, 
         SettingsPage.SHORTCUTS to "$shortcutCount of $MAX_TV_SHORTCUTS shortcuts",
         SettingsPage.BEHAVIOR to "Phone volume keys and vibration",
         SettingsPage.DEVICES to connectionDescription,
-        SettingsPage.ABOUT to "Version ${BuildConfig.VERSION_NAME}",
     )
     SettingsPage.entries.chunked(3).forEachIndexed { group, pages ->
         if (group > 0) Spacer(Modifier.height(12.dp))
@@ -458,18 +467,80 @@ private enum class SettingsPage(val title: String, val icon: ImageVector) {
     SHORTCUTS("TV app shortcuts", Icons.Filled.Apps),
     BEHAVIOR("Button behavior", Icons.Filled.Tune),
     DEVICES("Devices", Icons.Filled.Tv),
-    ABOUT("About", Icons.Filled.Info),
 }
 
+/**
+ * About, shown right on the settings overview: the app version and whether this copy has the
+ * optional support purchase. The support row also opens the support sheet once the banner is gone.
+ */
 @Composable
-private fun AboutRow(label: String, content: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+private fun AboutSection(isSupporter: Boolean, onOpenSupport: () -> Unit) {
+    Text(
+        "About",
+        color = RemoteMuted,
+        style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
+    )
+    Column(
+        Modifier.clip(RoundedCornerShape(18.dp))
+            .background(RemoteSurface)
+            .border(1.dp, RemoteBorder.copy(alpha = 0.55f), RoundedCornerShape(18.dp)),
     ) {
-        Text(label, color = RemoteMuted, style = MaterialTheme.typography.bodyMedium)
-        content()
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Filled.Info, null, Modifier.size(23.dp), tint = RemoteAccent)
+            Column(Modifier.weight(1f)) {
+                Text("TVControl", color = RemoteText, style = MaterialTheme.typography.titleMedium)
+                Text("Version ${BuildConfig.VERSION_NAME}", color = RemoteMuted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 54.dp, end = 14.dp),
+            color = RemoteBorder.copy(alpha = 0.38f),
+        )
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(onClickLabel = "Support TVControl", onClick = onOpenSupport)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                if (isSupporter) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                null,
+                Modifier.size(23.dp),
+                tint = RemoteAccent,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (isSupporter) "Supporter" else "Free version",
+                    color = RemoteText,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (isSupporter) "Lifetime license · Thank you!" else "Support development, remove the banner",
+                    color = RemoteMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (isSupporter) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF52D18A), modifier = Modifier.size(22.dp))
+            } else {
+                Text(
+                    "Support",
+                    color = Color(0xFF15142A),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(RemoteAccent)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
+        }
     }
 }
 
@@ -983,6 +1054,7 @@ internal fun ShortcutActionsMenu(
         border = BorderStroke(1.dp, RemoteBorder),
         tonalElevation = 0.dp,
     ) {
+        KeepPopupFullScreen()
         DropdownMenuItem(text = { Text("Edit") }, onClick = { onDismiss(); onEdit() })
         DropdownMenuItem(text = { Text("Remove") }, onClick = { onDismiss(); onRemove() })
     }
@@ -992,7 +1064,10 @@ internal fun ShortcutActionsMenu(
 internal fun ConfirmShortcutRemoval(shortcut: TvAppShortcut, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Remove ${shortcut.name}?") },
+        title = {
+            KeepDialogFullScreen()
+            Text("Remove ${shortcut.name}?")
+        },
         text = { Text("This removes the shortcut from this TV.") },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Remove") } },

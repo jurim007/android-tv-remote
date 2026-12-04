@@ -1,5 +1,6 @@
 package com.jurim007.androidtvremote.ui
 
+import com.jurim007.androidtvremote.data.net.actionFailureMessage
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -366,7 +367,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun reportFailure(action: String, error: Exception) {
         Log.e(TAG, action, error)
-        operationMessages.tryEmit("$action: ${error.message ?: "unknown error"}")
+        operationMessages.tryEmit(actionFailureMessage(action, error))
     }
 
     override fun onCleared() {

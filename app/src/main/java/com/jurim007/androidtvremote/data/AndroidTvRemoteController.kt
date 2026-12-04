@@ -1,5 +1,6 @@
 package com.jurim007.androidtvremote.data
 
+import com.jurim007.androidtvremote.data.net.connectionFailureMessage
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -331,7 +332,7 @@ class AndroidTvRemoteController(context: Context) : RemoteController {
                 if (error.requiresNewPairing()) {
                     setPairingRequired(device)
                 } else {
-                    setError("Could not connect to ${device.name}: ${error.message ?: "connection failed"}", device)
+                    setError(connectionFailureMessage(device.name, device.host, error), device)
                 }
             }
             throw error
