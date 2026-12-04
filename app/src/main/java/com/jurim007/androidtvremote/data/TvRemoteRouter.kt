@@ -1,15 +1,21 @@
 package com.jurim007.androidtvremote.data
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import com.jurim007.androidtvremote.data.net.isUnreachable
 import com.jurim007.androidtvremote.data.roku.RokuRemoteController
 import com.jurim007.androidtvremote.data.samsung.SamsungRemoteController
 import com.jurim007.androidtvremote.data.webos.WebOsDiscovery
 import com.jurim007.androidtvremote.data.webos.WebOsRemoteController
 import com.jurim007.androidtvremote.domain.RemoteCommand
+import com.jurim007.androidtvremote.domain.RelocationMatch
 import com.jurim007.androidtvremote.domain.RemoteController
+import com.jurim007.androidtvremote.domain.TvConnectionPhase
 import com.jurim007.androidtvremote.domain.TvConnectionState
 import com.jurim007.androidtvremote.domain.TvDevice
 import com.jurim007.androidtvremote.domain.TvPlatform
+import com.jurim007.androidtvremote.domain.findRelocatedTv
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -20,13 +26,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 
@@ -44,10 +54,21 @@ class TvRemoteRouter(context: Context) : RemoteController {
     private val activePlatform = MutableStateFlow(TvPlatform.ANDROID_TV)
 
     private val platforms = controllers.keys.toList()
+    private val relocator = TvRelocator(context)
+
+    /** The saved TV being looked for at a new address, shown as reconnecting meanwhile. */
+    private val relocating = MutableStateFlow<TvDevice?>(null)
+    private val lastRelocation = mutableMapOf<String, Long>()
 
     override val connectionState: StateFlow<TvConnectionState> =
-        combine(activePlatform, combine(controllers.values.map { it.connectionState }) { it.toList() }) { platform, states ->
-            states[platforms.indexOf(platform)]
+        combine(
+            activePlatform,
+            combine(controllers.values.map { it.connectionState }) { it.toList() },
+            relocating,
+        ) { platform, states, searching ->
+            searching?.let {
+                TvConnectionState(TvConnectionPhase.CONNECTING, it, "Reconnecting to ${it.name}…")
+            } ?: states[platforms.indexOf(platform)]
         }.stateIn(scope, SharingStarted.Eagerly, androidTv.connectionState.value)
 
     override val discoveredDevices: StateFlow<List<TvDevice>> =
@@ -55,8 +76,21 @@ class TvRemoteRouter(context: Context) : RemoteController {
             lists.flatMap { it }.distinctBy(TvDevice::id).sortedBy(TvDevice::name)
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    override val messages: SharedFlow<String> =
-        merge(*controllers.values.map { it.messages }.toTypedArray()).shareIn(scope, SharingStarted.Eagerly)
+    private val mutableMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    override val messages: SharedFlow<String> = mutableMessages.asSharedFlow()
+
+    /** Messages held back while a failed connection may still be rescued by finding the TV again. */
+    private var heldMessages: MutableList<String>? = null
+    private val messageLock = Any()
+
+    init {
+        merge(*controllers.values.map { it.messages }.toTypedArray())
+            .onEach { message ->
+                val held = synchronized(messageLock) { heldMessages?.add(message) != null }
+                if (!held) mutableMessages.tryEmit(message)
+            }
+            .launchIn(scope)
+    }
 
     private val active: RemoteController
         get() = controller(activePlatform.value)
@@ -105,6 +139,89 @@ class TvRemoteRouter(context: Context) : RemoteController {
     override suspend fun connect(device: TvDevice) {
         activate(device.platform)
         controller(device.platform).connect(device)
+    }
+
+    /**
+     * Connects to a saved TV. If its address no longer answers, searches the network once for the
+     * same TV by its stable identity; when exactly one TV matches, [saveMove] stores the new
+     * address and the connection is retried there. Returns the TV as finally connected. If the TV
+     * isn't found, nothing is changed and the original failure is thrown.
+     */
+    suspend fun connectOrRelocate(
+        device: TvDevice,
+        maySearch: () -> Boolean = { true },
+        saveMove: suspend (TvDevice) -> Boolean,
+    ): TvDevice {
+        val identity = device.stableId
+        val canRelocate = identity != null && synchronized(lastRelocation) {
+            val last = lastRelocation[identity]
+            last == null || SystemClock.elapsedRealtime() - last >= RELOCATION_COOLDOWN_MS
+        }
+        if (!canRelocate) {
+            connect(device)
+            return device
+        }
+        holdMessages()
+        try {
+            try {
+                connect(device)
+                releaseMessages(deliver = false)
+                return device
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (!error.isUnreachable() || connectionState.value.needsPairing || !maySearch()) throw error
+                val moved = relocate(device, identity!!, saveMove) ?: throw error
+                // The old address's failure no longer applies; connect as usual from here.
+                releaseMessages(deliver = false)
+                relocating.value = null
+                connect(moved)
+                return moved
+            }
+        } finally {
+            relocating.value = null
+            releaseMessages(deliver = true)
+        }
+    }
+
+    /** Whether a saved TV is being searched for at a new address right now. */
+    val isRelocating: Boolean
+        get() = relocating.value != null
+
+    private suspend fun relocate(
+        device: TvDevice,
+        identity: String,
+        saveMove: suspend (TvDevice) -> Boolean,
+    ): TvDevice? {
+        relocating.value = device
+        val candidates = try {
+            relocator.scan(device.platform)
+        } catch (error: CancellationException) {
+            // Interrupted (e.g. the app went to the background): the next try may search again.
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "Search for ${device.name} failed", error)
+            emptyList()
+        }
+        synchronized(lastRelocation) { lastRelocation[identity] = SystemClock.elapsedRealtime() }
+        return when (val match = findRelocatedTv(device, candidates)) {
+            is RelocationMatch.Found -> {
+                Log.i(TAG, "${device.name} moved from ${device.host} to ${match.device.host}")
+                match.device.takeIf { saveMove(it) }
+            }
+            RelocationMatch.Ambiguous -> {
+                Log.w(TAG, "More than one TV claims to be ${device.name}; leaving it unchanged")
+                null
+            }
+            RelocationMatch.NotFound -> null
+        }
+    }
+
+    private fun holdMessages() = synchronized(messageLock) { heldMessages = mutableListOf() }
+
+    private fun releaseMessages(deliver: Boolean) {
+        val held = synchronized(messageLock) { heldMessages.also { heldMessages = null } } ?: return
+        if (deliver) held.forEach(mutableMessages::tryEmit)
     }
 
     override suspend fun cancelPendingPairing() {
@@ -182,6 +299,8 @@ class TvRemoteRouter(context: Context) : RemoteController {
     }
 
     private companion object {
+        const val TAG = "TvRemoteRouter"
         const val PROBE_TIMEOUT_MS = 2_500
+        const val RELOCATION_COOLDOWN_MS = 30_000L
     }
 }

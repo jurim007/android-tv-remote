@@ -17,6 +17,7 @@ import com.jurim007.androidtvremote.domain.TvInstalledApp
 import com.jurim007.androidtvremote.domain.TvPlatform
 import java.io.EOFException
 import java.io.IOException
+import com.jurim007.androidtvremote.data.net.TvUnreachableException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
@@ -277,7 +278,7 @@ internal class SamsungRemoteController(context: Context) : LanRemoteController<S
 
         suspend fun awaitOpen() {
             withTimeoutOrNull(OPEN_TIMEOUT_MS) { opened.await() }
-                ?: throw IOException("The TV did not answer.").also { close() }
+                ?: throw TvUnreachableException().also { close() }
         }
 
         /** Waits for the next event named in [names], or returns null after [timeoutMs]. */

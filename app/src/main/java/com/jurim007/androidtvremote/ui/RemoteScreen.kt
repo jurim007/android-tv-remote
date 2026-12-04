@@ -196,6 +196,7 @@ internal fun RemoteScreen(
                     viewModel.stopHolding()
                     viewModel.stopDiscovery()
                     viewModel.cancelPairing()
+                    viewModel.onAppBackground()
                 }
 
                 Lifecycle.Event.ON_START -> {

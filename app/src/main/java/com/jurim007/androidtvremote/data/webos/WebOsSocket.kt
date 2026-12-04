@@ -2,6 +2,7 @@ package com.jurim007.androidtvremote.data.webos
 
 import java.io.EOFException
 import java.io.IOException
+import com.jurim007.androidtvremote.data.net.TvUnreachableException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,7 +67,7 @@ internal class WebOsSocket(
 
     suspend fun awaitOpen(timeoutMs: Long = CONNECT_TIMEOUT_MS) {
         withTimeoutOrNull(timeoutMs) { opened.await() }
-            ?: throw IOException("The TV did not answer.").also { close() }
+            ?: throw TvUnreachableException().also { close() }
     }
 
     fun sendText(text: String) {

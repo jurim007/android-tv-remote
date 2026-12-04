@@ -36,6 +36,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private val operationMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private var voiceJob: Job? = null
+    private var connectJob: Job? = null
+    @Volatile private var inBackground = false
     private var stopRecording: CompletableDeferred<Unit>? = null
     private val mutableVoiceState = MutableStateFlow(VoiceState.IDLE)
     internal val voiceState = mutableVoiceState.asStateFlow()
@@ -220,6 +222,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Restores the connection right away when the app returns from the background. */
     fun onAppForeground() {
+        inBackground = false
         viewModelScope.launch {
             val state = connectionState.value
             if (state.phase == TvConnectionPhase.ERROR && !state.needsPairing) {
@@ -249,6 +252,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun beginPairing(device: TvDevice) {
+        cancelRelocation()
         viewModelScope.launch {
             try {
                 val paired = remoteController.beginPairing(device)
@@ -290,11 +294,15 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun connect(device: TvDevice) {
-        viewModelScope.launch {
+        // A search for a TV that moved is abandoned once another connection is asked for.
+        cancelRelocation()
+        connectJob = viewModelScope.launch {
             try {
                 if (shortcutPreferences.selectTv(device.id)) {
-                    remoteController.connect(device)
-                    rememberIdentity(device)
+                    val connected = remoteController.connectOrRelocate(device, maySearch = { !inBackground }) { moved ->
+                        shortcutPreferences.relocateTv(device, moved)
+                    }
+                    rememberIdentity(connected)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -304,6 +312,17 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    /** Stops any search for a TV that moved; none starts again until the app returns. */
+    fun onAppBackground() {
+        inBackground = true
+        cancelRelocation()
+    }
+
+    /** Stops searching for a TV that moved. */
+    private fun cancelRelocation() {
+        if (remoteController.isRelocating) connectJob?.cancel()
     }
 
     /** Fills in the stable identifier of a TV saved before it was recorded, after it connects. */
