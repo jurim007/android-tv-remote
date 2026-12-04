@@ -1,5 +1,6 @@
 package com.jurim007.androidtvremote.data.webos
 
+import com.jurim007.androidtvremote.data.net.connectionFailureMessage
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -188,7 +189,7 @@ class WebOsRemoteController(context: Context) : RemoteController {
                 if (error.requiresNewPairing()) {
                     setPairingRequired(device)
                 } else {
-                    setError("Could not connect to ${device.name}: ${error.message ?: "connection failed"}", device)
+                    setError(connectionFailureMessage(device.name, device.host, error), device)
                 }
             }
             throw error

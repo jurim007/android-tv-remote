@@ -103,7 +103,7 @@ internal abstract class LanRemoteController<S : LanRemoteController.Session> : R
 
     /** A message for a failed connection; subclasses explain TV settings that block control. */
     protected open fun describeFailure(device: TvDevice, error: Throwable): String =
-        "Could not connect to ${device.name}: ${error.message ?: "connection failed"}"
+        connectionFailureMessage(device.name, device.host, error)
 
     override suspend fun beginPairing(device: TvDevice): TvDevice = withContext(Dispatchers.IO) {
         stopDiscovery()
