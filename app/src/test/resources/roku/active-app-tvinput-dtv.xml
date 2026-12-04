@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Captured from a real Roku; from the rokuecp test fixtures (MIT License, github.com/ctalkington/python-rokuecp). -->
+<active-app>
+    <app id="tvinput.dtv" type="tvin" version="1.0.0">Antenna TV</app>
+</active-app>

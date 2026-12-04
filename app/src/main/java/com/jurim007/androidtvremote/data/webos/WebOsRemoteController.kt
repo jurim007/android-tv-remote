@@ -3,6 +3,10 @@ package com.jurim007.androidtvremote.data.webos
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.jurim007.androidtvremote.data.net.CertificateChangedException
+import com.jurim007.androidtvremote.data.net.PinnedTrustManager
+import com.jurim007.androidtvremote.data.net.WakeOnLan
+import com.jurim007.androidtvremote.data.net.pinnedHttpClient
 import com.jurim007.androidtvremote.data.protocol.TvRemoteProtocol
 import com.jurim007.androidtvremote.domain.RemoteCommand
 import com.jurim007.androidtvremote.domain.RemoteController
@@ -13,9 +17,6 @@ import com.jurim007.androidtvremote.domain.TvDevice
 import com.jurim007.androidtvremote.domain.TvInstalledApp
 import com.jurim007.androidtvremote.domain.TvPlatform
 import java.io.IOException
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -104,8 +105,8 @@ class WebOsRemoteController(context: Context) : RemoteController {
             device = target,
             message = "Connecting to ${target.name}…",
         )
-        val trustManager = WebOsTrustManager(expectedFingerprint = null)
-        val socket = WebOsSocket(webOsHttpClient(WebOsSocket.baseClient, trustManager), url(target))
+        val trustManager = PinnedTrustManager(expectedFingerprint = null)
+        val socket = WebOsSocket(pinnedHttpClient(WebOsSocket.baseClient, trustManager), url(target))
         pairingSocket = socket
         try {
             socket.awaitOpen()
@@ -195,7 +196,7 @@ class WebOsRemoteController(context: Context) : RemoteController {
     }
 
     private suspend fun openSession(device: TvDevice, generation: Long) {
-        val client = webOsHttpClient(WebOsSocket.baseClient, WebOsTrustManager(device.serverCertificateFingerprint))
+        val client = pinnedHttpClient(WebOsSocket.baseClient, PinnedTrustManager(device.serverCertificateFingerprint))
         val main = WebOsSocket(client, url(device), ::handleConnectionLoss)
         var input: WebOsSocket? = null
         var connected = false
@@ -452,7 +453,7 @@ class WebOsRemoteController(context: Context) : RemoteController {
                 session.main.request(SEND_ENTER)
             }
             is RemoteCommand.LaunchApp -> {
-                val appId = TvAppCatalog.resolveWebOsId(command.packageName, session.installedApps)
+                val appId = TvAppCatalog.resolveId(TvPlatform.WEBOS, command.packageName, session.installedApps)
                 session.main.request(LAUNCH, JSONObject().put("id", appId))
             }
             else -> emitMessage("This TV does not support that remote command.")
@@ -600,7 +601,7 @@ class WebOsRemoteController(context: Context) : RemoteController {
     private suspend fun wakeAndConnect(device: TvDevice, generation: Long) {
         repeat(WAKE_ATTEMPTS) { attempt ->
             try {
-                sendWakePackets(device)
+                WakeOnLan.send(device.host, device.macAddresses)
             } catch (error: IOException) {
                 Log.w(TAG, "Could not send Wake-on-LAN", error)
             }
@@ -665,24 +666,6 @@ class WebOsRemoteController(context: Context) : RemoteController {
     } catch (error: IOException) {
         Log.d(TAG, "The TV did not report its power state", error)
         TvPower.UNKNOWN
-    }
-
-    private fun sendWakePackets(device: TvDevice) {
-        val targets = buildList {
-            add(InetAddress.getByName("255.255.255.255"))
-            IPV4.matchEntire(device.host)?.let { add(InetAddress.getByName(device.host.substringBeforeLast('.') + ".255")) }
-        }
-        DatagramSocket().use { socket ->
-            socket.broadcast = true
-            device.macAddresses.forEach { mac ->
-                val packet = magicPacket(mac) ?: return@forEach
-                repeat(3) {
-                    targets.forEach { target ->
-                        listOf(7, 9).forEach { port -> socket.send(DatagramPacket(packet, packet.size, target, port)) }
-                    }
-                }
-            }
-        }
     }
 
     private suspend fun register(socket: WebOsSocket, clientKey: String?, onPrompt: () -> Unit): String {
@@ -771,7 +754,7 @@ class WebOsRemoteController(context: Context) : RemoteController {
     }
 
     private fun Throwable.requiresNewPairing(): Boolean = generateSequence(this) { it.cause }.any {
-        it is WebOsPairingRequiredException || it is WebOsCertificateChangedException
+        it is WebOsPairingRequiredException || it is CertificateChangedException
     }
 
     private class Session(
@@ -829,8 +812,6 @@ class WebOsRemoteController(context: Context) : RemoteController {
                 TvRemoteProtocol.FEATURE_VOLUME or
                 TvRemoteProtocol.FEATURE_APP_LINK
 
-        private val IPV4 = Regex("""\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}""")
-        private val MAC_ADDRESS = Regex("""[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}""")
 
         fun url(device: TvDevice): String = "wss://${hostForUrl(device.host)}:${device.port}"
 
@@ -896,7 +877,7 @@ class WebOsRemoteController(context: Context) : RemoteController {
                 when (value) {
                     is JSONObject -> value.keys().forEach { key ->
                         val item = value.opt(key)
-                        if (key.equals("macAddress", ignoreCase = true) && item is String && MAC_ADDRESS.matches(item)) {
+                        if (key.equals("macAddress", ignoreCase = true) && item is String && WakeOnLan.MAC_ADDRESS.matches(item)) {
                             found += item.uppercase().replace('-', ':')
                         } else {
                             visit(item)
@@ -907,12 +888,6 @@ class WebOsRemoteController(context: Context) : RemoteController {
             }
             visit(payload)
             return found.filterNot { it == "00:00:00:00:00:00" }
-        }
-
-        fun magicPacket(mac: String): ByteArray? {
-            if (!MAC_ADDRESS.matches(mac)) return null
-            val address = mac.split(':', '-').map { it.toInt(16).toByte() }
-            return ByteArray(6) { 0xFF.toByte() } + List(16) { address }.flatten().toByteArray()
         }
     }
 }

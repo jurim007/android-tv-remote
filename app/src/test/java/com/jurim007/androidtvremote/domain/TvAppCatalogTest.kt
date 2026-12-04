@@ -17,15 +17,15 @@ class TvAppCatalogTest {
     @Test
     fun androidShortcutsLaunchTheInstalledWebOsApp() {
         val installed = listOf(TvInstalledApp("amazon", "Prime Video"), TvInstalledApp("netflix", "Netflix"))
-        assertEquals("amazon", TvAppCatalog.resolveWebOsId("com.amazon.amazonvideo.livingroom", installed))
-        assertEquals("netflix", TvAppCatalog.resolveWebOsId("netflix", installed))
-        assertEquals("youtube.leanback.v4", TvAppCatalog.resolveWebOsId("com.google.android.youtube.tv", null))
+        assertEquals("amazon", TvAppCatalog.resolveId(TvPlatform.WEBOS, "com.amazon.amazonvideo.livingroom", installed))
+        assertEquals("netflix", TvAppCatalog.resolveId(TvPlatform.WEBOS, "netflix", installed))
+        assertEquals("youtube.leanback.v4", TvAppCatalog.resolveId(TvPlatform.WEBOS, "com.google.android.youtube.tv", null))
     }
 
     @Test
     fun installedAppsMatchedByTitleUseTheTvsOwnId() {
         val installed = listOf(TvInstalledApp("com.example.peacock-webos", "Peacock"))
-        assertEquals("com.example.peacock-webos", TvAppCatalog.resolveWebOsId("com.peacocktv.peacockandroid", installed))
+        assertEquals("com.example.peacock-webos", TvAppCatalog.resolveId(TvPlatform.WEBOS, "com.peacocktv.peacockandroid", installed))
     }
 
     @Test
@@ -108,7 +108,7 @@ class TvAppCatalogTest {
 
     @Test
     fun catalogIdsAreUnique() {
-        val ids = TvAppCatalog.apps.flatMap { it.androidIds + it.webOsIds }
+        val ids = TvAppCatalog.apps.flatMap { it.allIds }
         assertEquals(ids.size, ids.toSet().size)
     }
 }

@@ -119,11 +119,15 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
     }
 
     suspend fun saveTv(device: TvDevice) {
-        requireNotNull(device.serverCertificateFingerprint) {
-            "A TV must complete pairing before it can be saved."
-        }
-        require(device.platform != TvPlatform.WEBOS || device.clientKey != null) {
-            "A webOS TV must accept the connection before it can be saved."
+        when (device.platform) {
+            // Roku TVs have no pairing; any TV that answers its control API can be saved.
+            TvPlatform.ROKU -> Unit
+            TvPlatform.WEBOS -> require(device.serverCertificateFingerprint != null && device.clientKey != null) {
+                "A webOS TV must accept the connection before it can be saved."
+            }
+            TvPlatform.ANDROID_TV, TvPlatform.SAMSUNG -> requireNotNull(device.serverCertificateFingerprint) {
+                "A TV must complete pairing before it can be saved."
+            }
         }
         dataStore.edit { preferences ->
             val devices = preferences[SAVED_TVS]?.let(::decodeTvDevices).orEmpty()
@@ -173,6 +177,43 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
                 devices.map { if (it.id == deviceId) it.copy(isGoogleTv = isGoogleTv) else it },
             )
         }
+    }
+
+    /** Fills in a saved TV's stable identifier, learned the first time it connects after an update. */
+    suspend fun setDeviceId(tvId: String, deviceId: String) {
+        dataStore.edit { preferences ->
+            val devices = preferences[SAVED_TVS]?.let(::decodeTvDevices) ?: return@edit
+            if (devices.none { it.id == tvId && it.deviceId != deviceId }) return@edit
+            preferences[SAVED_TVS] = encodeTvDevices(
+                devices.map { if (it.id == tvId) it.copy(deviceId = deviceId) else it },
+            )
+        }
+    }
+
+    /**
+     * Moves a saved TV to its new address, keeping its pairing, shortcuts, Source setting and
+     * selection. Returns false, changing nothing, if the TV isn't saved or another saved TV
+     * already uses the new address.
+     */
+    suspend fun relocateTv(old: TvDevice, moved: TvDevice): Boolean {
+        var relocated = false
+        dataStore.edit { preferences ->
+            val devices = preferences[SAVED_TVS]?.let(::decodeTvDevices).orEmpty()
+            val saved = devices.firstOrNull { it.id == old.id } ?: return@edit
+            if (moved.id != old.id && devices.any { it.id == moved.id }) return@edit
+            preferences[SAVED_TVS] = encodeTvDevices(
+                devices.map { if (it.id == old.id) saved.copy(host = moved.host, port = moved.port) else it },
+            )
+            preferences[shortcutKey(old.id)]?.let { shortcuts ->
+                preferences.remove(shortcutKey(old.id))
+                preferences[shortcutKey(moved.id)] = shortcuts
+            }
+            val tclTvs = preferences[TCL_INPUTS_TV_IDS].orEmpty()
+            if (old.id in tclTvs) preferences[TCL_INPUTS_TV_IDS] = tclTvs - old.id + moved.id
+            if (preferences[SELECTED_TV_ID] == old.id) preferences[SELECTED_TV_ID] = moved.id
+            relocated = true
+        }
+        return relocated
     }
 
     suspend fun selectTv(deviceId: String): Boolean {
@@ -268,7 +309,9 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
                             .put("platform", device.platform.name)
                             .put("clientKey", device.clientKey)
                             .put("macAddresses", JSONArray(device.macAddresses))
-                            .put("isGoogleTv", device.isGoogleTv),
+                            .put("isGoogleTv", device.isGoogleTv)
+                            .put("streamingPlayer", device.isStreamingPlayer)
+                            .put("deviceId", device.deviceId),
                     )
                 }
             }.toString()
@@ -292,6 +335,8 @@ class AppShortcutPreferences internal constructor(private val dataStore: DataSto
                         List(macs.length()) { macs.optString(it) }.filter(String::isNotBlank)
                     }.orEmpty(),
                     isGoogleTv = if (item.has("isGoogleTv")) item.optBoolean("isGoogleTv") else null,
+                    isStreamingPlayer = item.optBoolean("streamingPlayer", false),
+                    deviceId = item.optString("deviceId").takeIf(String::isNotBlank),
                 )
             }
         }

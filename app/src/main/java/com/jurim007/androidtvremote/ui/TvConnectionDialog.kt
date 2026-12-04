@@ -403,7 +403,7 @@ private fun TvDeviceRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(device.name, color = RemoteText)
-            Text(device.host, color = RemoteMuted)
+            Text("${device.platform.displayName} · ${device.host}", color = RemoteMuted)
         }
         OutlinedButton(onClick = onClick) { Text(actionLabel) }
     }

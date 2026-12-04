@@ -127,6 +127,7 @@ import com.jurim007.androidtvremote.domain.TvAppShortcut
 import com.jurim007.androidtvremote.domain.TvConnectionPhase
 import com.jurim007.androidtvremote.domain.TvConnectionState
 import com.jurim007.androidtvremote.domain.TvDevice
+import com.jurim007.androidtvremote.domain.TvCapability
 import com.jurim007.androidtvremote.domain.TvPlatform
 import com.jurim007.androidtvremote.domain.tvTypeLabel
 import com.jurim007.androidtvremote.ui.theme.RemoteAccent
@@ -154,11 +155,6 @@ internal fun RemoteScreen(
     val savedTvs = layout.savedTvs
     val discoveredDevices by viewModel.discoveredDevices.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val installation by viewModel.updateInstallation.collectAsStateWithLifecycle()
-    val currentInstallation = installation?.takeIf {
-        it.version == updateState.release?.version || updateState.release == null && it.running
-    }
     val selectedTv = savedTvs.firstOrNull { it.id == shortcutTvId } ?: connectionState.device
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) {
@@ -170,8 +166,9 @@ internal fun RemoteScreen(
     val context = LocalContext.current
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val selectedPlatform = selectedTv?.platform ?: TvPlatform.ANDROID_TV
-    // webOS can't take voice from a phone, so the microphone is hidden for those TVs.
-    val showMicrophone = RemoteOption.MICROPHONE in options && selectedPlatform != TvPlatform.WEBOS
+    // Controls the selected TV can't do are hidden, such as the microphone on webOS.
+    val capabilities = selectedTv?.capabilities ?: TvCapability.entries.toSet()
+    val showMicrophone = RemoteOption.MICROPHONE in options && TvCapability.MICROPHONE in capabilities
     val canUseMicrophone = connectionState.phase == TvConnectionPhase.CONNECTED &&
         connectionState.supportedFeatures and TvRemoteProtocol.VOICE_FEATURES == TvRemoteProtocol.VOICE_FEATURES
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -186,10 +183,7 @@ internal fun RemoteScreen(
     }
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) {
-                viewModel.onAppForeground()
-                viewModel.checkForUpdates()
-            }
+            if (event == Lifecycle.Event.ON_START) viewModel.onAppForeground()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -202,6 +196,7 @@ internal fun RemoteScreen(
                     viewModel.stopHolding()
                     viewModel.stopDiscovery()
                     viewModel.cancelPairing()
+                    viewModel.onAppBackground()
                 }
 
                 Lifecycle.Event.ON_START -> {
@@ -268,6 +263,7 @@ internal fun RemoteScreen(
                     onOpenSettings = { settingsOpen = true },
                     typeBadge = tvTypeLabel(selectedTv, connectionState)
                         .takeIf { RemoteOption.TV_TYPE_BADGE in options },
+                    showPower = TvCapability.POWER in capabilities,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(headerHeight),
@@ -299,8 +295,8 @@ internal fun RemoteScreen(
                 RemoteControls(
                     viewModel = viewModel,
                     touchpadEnabled = touchpadEnabled,
-                    showVolume = RemoteOption.VOLUME in options,
-                    showChannel = RemoteOption.CHANNEL in options,
+                    showVolume = RemoteOption.VOLUME in options && TvCapability.VOLUME in capabilities,
+                    showChannel = RemoteOption.CHANNEL in options && TvCapability.CHANNELS in capabilities,
                     showMicrophone = showMicrophone,
                     canUseMicrophone = canUseMicrophone,
                     voiceState = voiceState,
@@ -319,8 +315,8 @@ internal fun RemoteScreen(
                 )
                 Spacer(Modifier.height(utilityGap))
                 UtilityBar(
-                    showMute = RemoteOption.MUTE in options,
-                    showSource = RemoteOption.SOURCE in options,
+                    showMute = RemoteOption.MUTE in options && TvCapability.MUTE in capabilities,
+                    showSource = RemoteOption.SOURCE in options && TvCapability.SOURCE in capabilities,
                     onCommand = viewModel::send,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -344,9 +340,6 @@ internal fun RemoteScreen(
                     shortcuts = shortcuts,
                     options = options,
                     onOptionChange = viewModel::setRemoteOption,
-                    checkingForUpdates = updateState.checking,
-                    updateCheckStatus = updateState.status,
-                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                     tclInputsEnabled = connectionState.device?.id in tclInputsTvIds,
                     onTclInputsChange = viewModel::setTclInputsEnabled,
                     onRestoreDefaults = { viewModel.restoreRemoteDefaults(shortcutTvId) },
@@ -354,6 +347,7 @@ internal fun RemoteScreen(
                     onShortcutsChange = { viewModel.saveShortcuts(shortcutTvId, it) },
                     connectionState = connectionState,
                     platform = selectedPlatform,
+                    capabilities = capabilities,
                     defaultShortcuts = viewModel.defaultShortcuts(selectedTv, connectionState),
                     installedApps = connectionState.installedApps
                         ?.takeIf { connectionState.device?.id == selectedTv?.id },
@@ -380,20 +374,6 @@ internal fun RemoteScreen(
             onDismiss = { connectionDialogMode = null },
         )
     }
-    if ((updateState.release != null || currentInstallation?.running == true) &&
-        !updateState.backgroundDownload && connectionDialogMode == null && voiceState == VoiceState.IDLE &&
-        (!settingsOpen || updateState.manual)
-    ) {
-        AppUpdateDialog(
-            state = updateState,
-            installation = currentInstallation,
-            onDownload = { viewModel.downloadUpdate() },
-            onInstall = viewModel::installUpdate,
-            onConfirmationOpened = viewModel::updateConfirmationOpened,
-            onConfirmationUnavailable = viewModel::updateConfirmationUnavailable,
-            onDismiss = { viewModel.dismissUpdate() },
-        )
-    }
 }
 
 @Composable
@@ -407,6 +387,7 @@ private fun DeviceHeader(
     onCommand: (RemoteCommand) -> Unit,
     onOpenSettings: () -> Unit,
     typeBadge: String?,
+    showPower: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -557,26 +538,28 @@ private fun DeviceHeader(
                 TvTypeBadge(typeBadge)
             }
         }
-        Spacer(Modifier.width(8.dp))
-        RemoteTapTarget(
-            description = "Power",
-            onClick = { onCommand(RemoteCommand.Power) },
-            modifier = Modifier.size(54.dp),
-            shape = CircleShape,
-            background = Brush.linearGradient(
-                listOf(
-                    RemoteSurfaceHighlight.copy(alpha = 0.62f),
-                    RemoteSurface.copy(alpha = 0.96f),
+        if (showPower) {
+            Spacer(Modifier.width(8.dp))
+            RemoteTapTarget(
+                description = "Power",
+                onClick = { onCommand(RemoteCommand.Power) },
+                modifier = Modifier.size(54.dp),
+                shape = CircleShape,
+                background = Brush.linearGradient(
+                    listOf(
+                        RemoteSurfaceHighlight.copy(alpha = 0.62f),
+                        RemoteSurface.copy(alpha = 0.96f),
+                    ),
                 ),
-            ),
-            border = RemoteBorder.copy(alpha = 0.32f),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.PowerSettingsNew,
-                contentDescription = null,
-                tint = Color(0xFFFF3448),
-                modifier = Modifier.size(34.dp),
-            )
+                border = RemoteBorder.copy(alpha = 0.32f),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = Color(0xFFFF3448),
+                    modifier = Modifier.size(34.dp),
+                )
+            }
         }
     }
 }
