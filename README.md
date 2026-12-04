@@ -105,7 +105,7 @@ On the tested **TCL 55P69K**, the firmware ignores the standard Source key over 
 | --- | --- |
 | TV is missing from **Nearby TVs** | Check that both devices are on the same local network. Guest Wi-Fi can block communication between devices. Try **Add by IP** if discovery is unavailable. |
 | Pairing code is rejected | Start pairing again and enter the new six-character code shown on the TV. |
-| Remote buttons don’t respond | Confirm the status dot is green and the correct TV is selected. If the TV rejects its saved pairing, choose **Pair again** from the TV selector and enter the new code. If the TV’s address changed, pair using its new address. |
+| Remote buttons don’t respond | Confirm the status dot is green and the correct TV is selected. If the TV rejects its saved pairing, choose **Pair again** from the TV selector and enter the new code. If the TV’s address changed (for example after a router restart), TVControl shows **Reconnecting…** and finds it again on its own, keeping its pairing, layout, and shortcuts. It only reconnects to the same TV, recognized by its own identifier, never by name. If that doesn’t work, pair using its new address. |
 | Text or backspace does nothing | Focus an editable field on the TV first. Text input support can vary by TV app. |
 | Mic is dimmed or missing | Check **Show microphone** under **Remote layout**, connect to a TV that advertises voice support, and allow TVControl to use the phone’s microphone. Only Android TV and Google TV accept voice from the phone. |
 | A Roku refuses commands | On the Roku, open **Settings → System → Advanced system settings → Control by mobile apps** and turn on network access. |
@@ -129,7 +129,7 @@ python3 tools/fake_samsung_tv.py   # Samsung Tizen; needs the openssl command
 python3 tools/fake_roku.py         # Roku TV; add --stick for a streaming stick
 ```
 
-`fake_samsung_tv.py --deny` refuses pairing, and `fake_roku.py --limited` refuses commands, like a Roku with **Control by mobile apps** turned off. Use `--no-ssdp` with either to test **Add by IP**.
+`fake_samsung_tv.py --deny` refuses pairing, and `fake_roku.py --limited` refuses commands, like a Roku with **Control by mobile apps** turned off. Use `--no-ssdp` with either to test **Add by IP**. `fake_roku.py --serial` and `fake_samsung_tv.py --udn` set the identifier TVControl uses to find a TV again after its address changes.
 
 ## Roadmap
 
