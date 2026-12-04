@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -14,8 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +30,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -71,7 +74,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,6 +91,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -159,7 +163,7 @@ internal fun RemoteScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
-            snackbarHostState.showSnackbar(message)
+            snackbarHostState.showSnackbar(message, duration = noticeDuration(message))
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -213,6 +217,16 @@ internal fun RemoteScreen(
         }
     }
 
+    // The support banner shows until closed. Its space is animated so the remote resizes smoothly.
+    var supportBannerVisible by rememberSaveable { mutableStateOf(true) }
+    var supportSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val supportBannerProgress by animateFloatAsState(
+        targetValue = if (supportBannerVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "support banner space",
+    )
+    val scope = rememberCoroutineScope()
+
     BoxWithConstraints(
         modifier = modifier
             .background(
@@ -224,34 +238,36 @@ internal fun RemoteScreen(
                     ),
                 ),
             )
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(start = 20.dp, top = 38.dp, end = 20.dp, bottom = 4.dp),
+            // The system bars are hidden and only ever float over the remote, so they never resize
+            // it. The top cutout is handled by the fit below, so the top and bottom gaps can match.
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+            )
+            .padding(horizontal = 20.dp),
     ) {
-        // Keep IME-driven height changes from reflowing the controls behind dialogs.
-        val layoutHeight = remember(maxWidth) { maxHeight }
+        val showShortcuts = RemoteOption.SHORTCUTS in options && shortcuts.isNotEmpty()
+        val shortcutRows = if (showShortcuts) (shortcuts.size + ShortcutColumns - 1) / ShortcutColumns else 0
+        val showSelector = RemoteOption.NAVIGATION_SELECTOR in options
+        val bannerSpace = (SupportBannerHeight + SupportBannerGap) * supportBannerProgress
+        val density = LocalDensity.current
+        val cutoutTop = WindowInsets.displayCutout.getTop(density) / density.density
+        val fit = fitRemote(
+            height = maxHeight.value,
+            width = maxWidth.value,
+            shortcutRows = shortcutRows,
+            showSelector = showSelector,
+            reservedBottom = bannerSpace,
+            minTopGap = if (cutoutTop > 0f) cutoutTop + 10f else 10f,
+        )
         val selectorWidth = (maxWidth * 0.7f).coerceIn(220.dp, 282.dp).coerceAtMost(maxWidth)
         val sideWidth = (maxWidth * 0.18f).coerceIn(56.dp, 72.dp)
-        val dpadHeight = (maxWidth * 0.73f)
-            .coerceAtMost(layoutHeight * 0.36f)
-            .coerceAtLeast(150.dp)
-        val compact = layoutHeight < 740.dp
-        val headerHeight = if (layoutHeight < 620.dp) 56.dp else 66.dp
-        val shortcutGap = if (compact) {
-            (layoutHeight * 0.0375f).coerceAtLeast(11.dp)
-        } else {
-            39.dp
-        }
-        val utilityGap = if (compact) (layoutHeight * 0.025f).coerceAtLeast(10.dp) else 24.dp
-        val utilityHeight = if (layoutHeight < 620.dp) 60.dp else 72.dp
-        val bottomButtonSize = (sideWidth + 4.dp).coerceAtMost(
-            if (layoutHeight < 620.dp) 64.dp else 76.dp,
-        )
 
         CompositionLocalProvider(LocalRemoteVibration provides (RemoteOption.VIBRATION in options)) {
             Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Spacer(Modifier.height(fit.topGap.dp))
                 DeviceHeader(
                     selectedTv = selectedTv,
                     savedTvs = savedTvs,
@@ -266,13 +282,14 @@ internal fun RemoteScreen(
                     showPower = TvCapability.POWER in capabilities,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(headerHeight),
+                        .height(fit.headerHeight.dp),
                 )
-                if (RemoteOption.SHORTCUTS in options && shortcuts.isNotEmpty()) {
-                    Spacer(Modifier.height(shortcutGap))
+                if (showShortcuts) {
+                    Spacer(Modifier.height(fit.shortcutsGap.dp))
                     AppShortcutsGrid(
                         shortcuts = shortcuts,
                         tvId = shortcutTvId,
+                        tileHeight = fit.shortcutTileHeight.dp,
                         onLaunchApp = { shortcut ->
                             if (connectionState.device == null || connectionState.device?.id == shortcutTvId) {
                                 viewModel.send(RemoteCommand.LaunchApp(shortcut.packageName))
@@ -281,17 +298,15 @@ internal fun RemoteScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (RemoteOption.NAVIGATION_SELECTOR in options) {
-                    Spacer(Modifier.height(shortcutGap * 0.6f))
+                if (showSelector) {
+                    Spacer(Modifier.height(fit.selectorGap.dp))
                     NavigationModeSelector(
                         touchpadEnabled = touchpadEnabled,
                         onModeChange = viewModel::setTouchpadEnabled,
-                        modifier = Modifier.width(selectorWidth),
+                        modifier = Modifier.width(selectorWidth).height(fit.selectorHeight.dp),
                     )
-                    Spacer(Modifier.height(shortcutGap * 0.4f))
-                } else {
-                    Spacer(Modifier.height(shortcutGap))
                 }
+                Spacer(Modifier.height(fit.padGap.dp))
                 RemoteControls(
                     viewModel = viewModel,
                     touchpadEnabled = touchpadEnabled,
@@ -309,26 +324,54 @@ internal fun RemoteScreen(
                         }
                     },
                     sideWidth = sideWidth,
-                    dpadHeight = dpadHeight,
-                    bottomButtonSize = bottomButtonSize,
+                    dpadHeight = fit.padHeight.dp,
+                    buttonRowGap = fit.buttonRowGap.dp,
+                    bottomButtonSize = fit.bottomButtonSize.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(utilityGap))
+                Spacer(Modifier.height(fit.utilityGap.dp))
                 UtilityBar(
                     showMute = RemoteOption.MUTE in options && TvCapability.MUTE in capabilities,
                     showSource = RemoteOption.SOURCE in options && TvCapability.SOURCE in capabilities,
                     onCommand = viewModel::send,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(utilityHeight),
+                        .height(fit.utilityHeight.dp),
                 )
             }
         }
-        SnackbarHost(
+        if (supportBannerProgress > 0f) {
+            SupportBanner(
+                onOpen = { supportSheetOpen = true },
+                onDismiss = { supportBannerVisible = false },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = fit.bottomGap.dp)
+                    .graphicsLayer {
+                        alpha = supportBannerProgress
+                        translationY = (1f - supportBannerProgress) *
+                            (SupportBannerHeight + fit.bottomGap).dp.toPx()
+                    },
+            )
+        }
+        RemoteNoticeHost(
             hostState = snackbarHostState,
             modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp),
+                .align(Alignment.BottomCenter)
+                .padding(bottom = fit.bottomGap.dp + bannerSpace.dp),
+        )
+    }
+    if (supportSheetOpen) {
+        // Purchases go through Google Play once the app is published there.
+        fun notYet(message: String) {
+            supportSheetOpen = false
+            scope.launch { snackbarHostState.showSnackbar(message, duration = noticeDuration(message)) }
+        }
+        SupportSheet(
+            price = SupportPricePlaceholder,
+            onPurchase = { notYet("Not available yet\nPurchases open once TVControl is on Google Play.") },
+            onRestore = { notYet("Nothing to restore\nThere’s no purchase to restore yet.") },
+            onDismiss = { supportSheetOpen = false },
         )
     }
     if (settingsOpen) {
@@ -351,6 +394,12 @@ internal fun RemoteScreen(
                     defaultShortcuts = viewModel.defaultShortcuts(selectedTv, connectionState),
                     installedApps = connectionState.installedApps
                         ?.takeIf { connectionState.device?.id == selectedTv?.id },
+                    // Billing comes with Google Play; until then nobody is a supporter.
+                    isSupporter = false,
+                    onOpenSupport = {
+                        settingsOpen = false
+                        supportSheetOpen = true
+                    },
                     onDismiss = { settingsOpen = false },
                 )
             }
@@ -470,6 +519,7 @@ private fun DeviceHeader(
                     shadowElevation = 18.dp,
                     border = BorderStroke(1.dp, RemoteBorder.copy(alpha = 0.74f)),
                 ) {
+                    KeepPopupFullScreen()
                     if (savedTvs.isEmpty()) {
                         DropdownMenuItem(
                             text = { Text("No saved TVs") },
@@ -586,15 +636,15 @@ private fun TvTypeBadge(label: String) {
 private fun AppShortcutsGrid(
     shortcuts: List<TvAppShortcut>,
     tvId: String?,
+    tileHeight: androidx.compose.ui.unit.Dp,
     onLaunchApp: (TvAppShortcut) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val columns = 4
     Column(
-        modifier = modifier.padding(vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier.padding(vertical = ShortcutGridPadding.dp),
+        verticalArrangement = Arrangement.spacedBy(ShortcutRowGap.dp),
     ) {
-        shortcuts.chunked(columns).forEach { row ->
+        shortcuts.chunked(ShortcutColumns).forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -604,7 +654,7 @@ private fun AppShortcutsGrid(
                         RemoteTapTarget(
                             description = shortcut.name,
                             onClick = { onLaunchApp(shortcut) },
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).height(tileHeight),
                             shape = CircleShape,
                             background = surfaceBrush(),
                             border = RemoteBorder.copy(alpha = 0.78f),
@@ -628,6 +678,7 @@ private fun AppShortcutsGrid(
 }
 
 private const val NavigationAnimationMillis = 210
+private const val ShortcutColumns = 4
 
 @Composable
 private fun NavigationModeSelector(
@@ -641,7 +692,7 @@ private fun NavigationModeSelector(
         label = "navigation selector position",
     )
     BoxWithConstraints(
-        modifier.height(48.dp)
+        modifier
             .clip(CircleShape)
             .background(surfaceBrush())
             .border(1.dp, RemoteBorder, CircleShape)
@@ -716,6 +767,7 @@ private fun RemoteControls(
     onMicrophoneClick: () -> Unit,
     sideWidth: androidx.compose.ui.unit.Dp,
     dpadHeight: androidx.compose.ui.unit.Dp,
+    buttonRowGap: androidx.compose.ui.unit.Dp,
     bottomButtonSize: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -774,83 +826,88 @@ private fun RemoteControls(
                 )
             }
         }
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RemoteTapTarget(
-                description = "Back",
-                onClick = { viewModel.send(RemoteCommand.Back) },
-                modifier = Modifier.size(bottomButtonSize),
-                shape = CircleShape,
-                background = surfaceBrush(),
-                border = RemoteBorder.copy(alpha = 0.7f),
+        Spacer(Modifier.height(buttonRowGap))
+        Box(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = null,
-                    tint = RemoteText,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-            if (showMicrophone) {
-                val active = canUseMicrophone && voiceState != VoiceState.IDLE
                 RemoteTapTarget(
-                    description = when {
-                        !canUseMicrophone -> "Voice search unavailable"
-                        voiceState == VoiceState.STARTING -> "Cancel voice search"
-                        voiceState == VoiceState.LISTENING -> "Stop listening"
-                        voiceState == VoiceState.FINISHING -> "Finishing voice search"
-                        else -> "Start voice search"
-                    },
-                    onClick = onMicrophoneClick,
-                    enabled = canUseMicrophone,
+                    description = "Back",
+                    onClick = { viewModel.send(RemoteCommand.Back) },
                     modifier = Modifier.size(bottomButtonSize),
                     shape = CircleShape,
                     background = surfaceBrush(),
-                    border = if (active) RemoteAccent else RemoteBorder.copy(alpha = 0.7f),
+                    border = RemoteBorder.copy(alpha = 0.7f),
                 ) {
                     Icon(
-                        imageVector = if (active) Icons.Filled.Stop else Icons.Filled.Mic,
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = null,
-                        tint = when {
-                            active -> RemoteAccent
-                            canUseMicrophone -> RemoteText
-                            else -> RemoteMuted
+                        tint = RemoteText,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                if (showMicrophone) {
+                    val active = canUseMicrophone && voiceState != VoiceState.IDLE
+                    RemoteTapTarget(
+                        description = when {
+                            !canUseMicrophone -> "Voice search unavailable"
+                            voiceState == VoiceState.STARTING -> "Cancel voice search"
+                            voiceState == VoiceState.LISTENING -> "Stop listening"
+                            voiceState == VoiceState.FINISHING -> "Finishing voice search"
+                            else -> "Start voice search"
                         },
+                        onClick = onMicrophoneClick,
+                        enabled = canUseMicrophone,
+                        modifier = Modifier.size(bottomButtonSize),
+                        shape = CircleShape,
+                        background = surfaceBrush(),
+                        border = if (active) RemoteAccent else RemoteBorder.copy(alpha = 0.7f),
+                    ) {
+                        Icon(
+                            imageVector = if (active) Icons.Filled.Stop else Icons.Filled.Mic,
+                            contentDescription = null,
+                            tint = when {
+                                active -> RemoteAccent
+                                canUseMicrophone -> RemoteText
+                                else -> RemoteMuted
+                            },
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                }
+                RemoteTapTarget(
+                    description = "Home",
+                    onClick = { viewModel.send(RemoteCommand.Home) },
+                    modifier = Modifier.size(bottomButtonSize),
+                    shape = CircleShape,
+                    background = surfaceBrush(),
+                    border = RemoteBorder.copy(alpha = 0.7f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Home,
+                        contentDescription = null,
+                        tint = RemoteText,
                         modifier = Modifier.size(34.dp),
                     )
                 }
             }
-            RemoteTapTarget(
-                description = "Home",
-                onClick = { viewModel.send(RemoteCommand.Home) },
-                modifier = Modifier.size(bottomButtonSize),
-                shape = CircleShape,
-                background = surfaceBrush(),
-                border = RemoteBorder.copy(alpha = 0.7f),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Home,
-                    contentDescription = null,
-                    tint = RemoteText,
-                    modifier = Modifier.size(34.dp),
+            // The status floats just below the buttons so it never changes the layout's height.
+            if (voiceState != VoiceState.IDLE) {
+                Text(
+                    text = when (voiceState) {
+                        VoiceState.LISTENING -> "Listening…"
+                        VoiceState.FINISHING -> "Finishing voice search…"
+                        else -> "Starting voice search…"
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .offset(y = 18.dp),
+                    color = RemoteAccent,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
-        }
-        if (voiceState != VoiceState.IDLE) {
-            Text(
-                text = when (voiceState) {
-                    VoiceState.LISTENING -> "Listening…"
-                    VoiceState.FINISHING -> "Finishing voice search…"
-                    else -> "Starting voice search…"
-                },
-                modifier = Modifier.padding(top = 6.dp).align(Alignment.CenterHorizontally),
-                color = RemoteAccent,
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }
@@ -907,8 +964,10 @@ private fun SideControl(
                     onStop = viewModel::stopHolding,
                     onAccessibleClick = { viewModel.send(command) },
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .fillMaxWidth()
-                        .height(68.dp),
+                        .fillMaxHeight()
+                        .heightIn(max = 68.dp),
                 ) { pressed ->
                     ControlGlyph(
                         icon = icon,
@@ -932,7 +991,8 @@ private fun DPad(
             .background(surfaceBrush())
             .border(1.5.dp, RemoteBorder.copy(alpha = 0.9f), RoundedCornerShape(36.dp)),
     ) {
-        val centerSize = (maxWidth * 0.55f).coerceAtMost(116.dp)
+        val centerSize = minOf(maxWidth * 0.55f, maxHeight * 0.5f).coerceAtMost(116.dp)
+        val verticalArrowHeight = (maxHeight * 0.3f).coerceAtMost(62.dp)
         val arrowWidth = (maxWidth * 0.34f).coerceAtLeast(52.dp)
         val sideArrowOffset = (maxWidth - centerSize) / 4 - arrowWidth / 2
         HoldTarget(
@@ -944,7 +1004,7 @@ private fun DPad(
                 .align(Alignment.TopCenter)
                 .padding(top = 12.dp)
                 .width(arrowWidth)
-                .height(62.dp),
+                .height(verticalArrowHeight),
         ) { pressed ->
             ControlGlyph(
                 icon = Icons.Filled.KeyboardArrowUp,
@@ -993,7 +1053,7 @@ private fun DPad(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp)
                 .width(arrowWidth)
-                .height(62.dp),
+                .height(verticalArrowHeight),
         ) { pressed ->
             ControlGlyph(
                 icon = Icons.Filled.KeyboardArrowDown,
@@ -1255,7 +1315,10 @@ private fun TypeTextDialog(
         shape = dialogShape,
         containerColor = Color(0xF011121E),
         tonalElevation = 0.dp,
-        title = { Text("Type to TV") },
+        title = {
+            KeepDialogFullScreen()
+            Text("Type to TV")
+        },
         text = {
             ResizeDialogForKeyboard()
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1321,7 +1384,10 @@ private fun TypeTextDialog(
 private fun MessageDialog(message: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        text = { Text(message) },
+        text = {
+            KeepDialogFullScreen()
+            Text(message)
+        },
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("OK")

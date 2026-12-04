@@ -102,9 +102,11 @@ fun TvConnectionDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ResizeDialogForKeyboard()
+        KeepDialogFullScreen()
+        SizeDialogWindow()
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
+                .fillMaxWidth()
                 .heightIn(max = 620.dp)
                 .background(
                     Brush.linearGradient(
@@ -298,7 +300,10 @@ fun TvConnectionDialog(
     savedTvs.firstOrNull { it.id == removingId }?.let { device ->
         AlertDialog(
             onDismissRequest = { removingId = null },
-            title = { Text("Remove ${device.name}?") },
+            title = {
+                KeepDialogFullScreen()
+                Text("Remove ${device.name}?")
+            },
             text = { Text("You’ll need to pair this TV again to use it.") },
             confirmButton = {
                 TextButton(onClick = {
@@ -366,7 +371,10 @@ private fun RenameTvDialog(device: TvDevice, onDismiss: () -> Unit, onRename: (S
     val canSave = trimmed.isNotEmpty() && trimmed != device.name
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename TV") },
+        title = {
+            KeepDialogFullScreen()
+            Text("Rename TV")
+        },
         text = {
             ResizeDialogForKeyboard()
             OutlinedTextField(

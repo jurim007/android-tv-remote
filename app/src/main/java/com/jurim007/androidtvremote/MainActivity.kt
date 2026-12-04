@@ -13,6 +13,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jurim007.androidtvremote.domain.RemoteCommand
@@ -34,6 +36,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
+        hideSystemBars()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
 
         // Keep the launch window until Compose has applied the saved layout.
@@ -61,6 +64,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Dialogs and the keyboard can bring the bars back; hide them again on return.
+        if (hasFocus) hideSystemBars()
+    }
+
+    /** Full screen: the status and navigation bars appear over the remote only when swiped in. */
+    private fun hideSystemBars() {
+        window.hideSystemBars()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val command = when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> RemoteCommand.VolumeUp
@@ -81,5 +95,13 @@ class MainActivity : ComponentActivity() {
             KeyEvent.ACTION_UP -> if (tvVolumeKeys.remove(event.keyCode)) return true
         }
         return super.dispatchKeyEvent(event)
+    }
+}
+
+/** Hides the status and navigation bars; a swipe from the edge shows them briefly over the content. */
+internal fun android.view.Window.hideSystemBars() {
+    WindowCompat.getInsetsController(this, decorView).apply {
+        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        hide(WindowInsetsCompat.Type.systemBars())
     }
 }
